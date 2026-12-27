@@ -4,6 +4,7 @@
 
 local COMMANDS = require("./gestures")
 local with_helper = require("./helper")
+require("./messages")
 local t = tern.i18n.t
 local MIN_STROKE_PX = 16
 -- 좌표가 정수라서 4px마다 받는 점을 모두 이으면 선이 계단처럼 꺾인다. 이 간격으로 점을 골라 그 사이를 곡선으로 잇는다.
@@ -62,8 +63,13 @@ end
 local function finish(cx: WindowCx)
 	tern.ui.unmount("trail")
 	local command = COMMANDS[strokes]
-	if command then
-		cx:command(command)
+	if not command then
+		return
+	end
+	if string.sub(command, 1, 7) == "plugin." then
+		cx:action(command)
+	else
+		cx:command(command) -- cx:action은 실행 중인 프로그램이 있는 탭도 묻지 않고 닫는다
 	end
 end
 
