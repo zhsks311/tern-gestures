@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "features": {
+    "review": true,
+    "learnings": false,
+    "issueAssessment": false,
+    "tools": false,
+    "evidence": true,
+    "summary": false,
+    "related": false,
+    "fixInstructions": false,
+    "fix": false,
+    "autofix": false,
+    "testGeneration": false,
+    "securityScan": false,
+    "reproduction": false
+  },
+  "review": {
+    "policyAuthority": null,
+    "commentImages": true
+  },
+  "provider": {
+    "kind": "anthropic-messages",
+    "providerId": "anthropic"
+  },
+  "execution": {
+    "profile": "disabled"
+  },
+  "permissions": {
+    "externalTransfer": true,
+    "execute": false,
+    "publishReview": true,
+    "publishStackedPr": false
+  },
+  "limits": {
+    "maxFiles": 200,
+    "maxFileBytes": 1048576,
+    "maxTotalSourceBytes": 16777216,
+    "maxModelCallsPerGroup": 20,
+    "maxModelCallsPerDay": 300,
+    "maxInputTokens": 98304,
+    "maxOutputTokens": 8192,
+    "requestTimeoutSeconds": 300,
+    "runTimeoutSeconds": 900
+  }
+}

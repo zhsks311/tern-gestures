@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "mode": "apply",
+  "language": "ko",
+  "scope": {
+    "repository": "zhsks311/tern-gestures",
+    "repositoryId": 1514179911,
+    "pullRequests": "all",
+    "baseBranches": [
+      "main",
+      "feature/1-smooth-line",
+      "feature/2-one-step-install",
+      "feature/3-message-jump",
+      "feature/4-gesture-picker",
+      "feature/5-update"
+    ],
+    "requireDraft": false,
+    "allowForks": false,
+    "requirePrivate": false
+  },
+  "comment": {
+    "enabled": true,
+    "authorId": 367646186,
+    "authorLogin": "the-pr-butler[bot]"
+  },
+  "labels": {
+    "enabled": false,
+    "createMissing": false
+  }
+}
