@@ -1,2 +1,4 @@
 @echo off
-"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /out:"%~dp0gesture.exe" "%~dp0gesture.cs"
+setlocal
+set CARGO_TARGET_DIR=%TEMP%\tern-gestures-target
+cargo build --release --locked --manifest-path "%~dp0Cargo.toml" && copy /y "%CARGO_TARGET_DIR%\release\gesture.exe" "%~dp0gesture.exe"

@@ -1,6 +1,6 @@
 --!strict
 -- Tern은 터미널 위의 마우스를 플러그인에 알려 주지 않으므로 보조 프로그램이 좌표를 한 줄씩 보낸다.
--- Windows에서는 gesture.exe(gesture.cs), 맥에서는 gesture(gesture.swift)가 뜬다.
+-- 보조 프로그램의 소스는 gesture.rs 하나다. 윈도우에서는 gesture.exe, 맥에서는 gesture가 뜬다.
 
 local COMMANDS = require("./gestures")
 local MIN_STROKE_PX = 16

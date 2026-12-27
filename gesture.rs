@@ -1,0 +1,519 @@
+// Tern 창 위에서 누른 오른쪽 드래그를 잡아 stdout에 한 줄씩 쓴다. window.luau가 띄우고, stdin이 닫히면 끝난다.
+//   ready       맡은 창을 찾았다
+//   size W H    창 안쪽 크기. down 바로 앞에 보낸다
+//   down X Y    제스처가 시작된 지점. step 이상 움직였을 때 처음 보낸다
+//   move X Y    지나간 지점
+//   up          버튼을 놓았다
+//   cancel      버튼을 놓았는지 알 수 없어 그만둔다
+// 좌표는 Tern 화면의 CSS px이다. step 미만으로 움직였으면 제스처가 아니므로 오른쪽 클릭을 그대로 돌려보낸다.
+// 판단은 모두 Gesture가 하고, mod os는 운영체제를 부르기만 한다. 윈도우는 build.cmd, 맥은 build.sh로 만든다.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::cell::RefCell;
+use std::io::{self, Write};
+use std::time::Duration;
+use std::{env, process, thread};
+
+const MIN_SAMPLE_DISTANCE: f64 = 4.0;
+/// 맡을 창을 찾고, 긋는 중에 앞 창이 바뀌었는지 살피는 간격.
+const TICK: Duration = Duration::from_millis(100);
+
+type Point = (f64, f64);
+
+/// 맡은 창의 안쪽이 화면에서 차지하는 자리.
+struct Frame {
+    origin: Point,
+    /// CSS 1px이 화면 좌표로 얼마인가.
+    scale: f64,
+    css_size: Point,
+}
+
+impl Frame {
+    fn to_css(&self, at: Point) -> Point {
+        ((at.0 - self.origin.0) / self.scale, (at.1 - self.origin.1) / self.scale)
+    }
+}
+
+trait Window {
+    /// 이 자리에서 맨 위에 있는 창이 맡은 창이면 그 자리를 준다.
+    fn frame_under(&self, at: Point) -> Option<Frame>;
+    /// 지금 맨 앞에 있는 창이나 앱. 바뀌었는지만 본다.
+    fn front(&self) -> isize;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mouse {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Pass,
+    Swallow,
+    /// 제스처가 아니었다. 삼켜 둔 오른쪽 클릭을 돌려준다.
+    ReturnClick,
+}
+
+struct Stroke {
+    frame: Frame,
+    front: isize,
+    start: Point,
+    last: Point,
+    drawing: bool,
+}
+
+struct Gesture<W, O> {
+    window: W,
+    out: O,
+    step: f64,
+    stroke: Option<Stroke>,
+}
+
+impl<W: Window, O: Write> Gesture<W, O> {
+    fn on_mouse(&mut self, mouse: Mouse, at: Point) -> Verdict {
+        match mouse {
+            Mouse::Down => {
+                self.cancel();
+                let Some(frame) = self.window.frame_under(at) else { return Verdict::Pass };
+                let start = frame.to_css(at);
+                self.stroke = Some(Stroke { frame, front: self.window.front(), start, last: start, drawing: false });
+                Verdict::Swallow
+            }
+            Mouse::Move => {
+                let Some(stroke) = &mut self.stroke else { return Verdict::Pass };
+                let at = stroke.frame.to_css(at);
+                let moved = (at.0 - stroke.last.0).abs().max((at.1 - stroke.last.1).abs());
+                let needed = if stroke.drawing { MIN_SAMPLE_DISTANCE } else { self.step };
+                if moved >= needed {
+                    if !stroke.drawing {
+                        stroke.drawing = true;
+                        say(&mut self.out, "size", stroke.frame.css_size);
+                        say(&mut self.out, "down", stroke.start);
+                    }
+                    stroke.last = at;
+                    say(&mut self.out, "move", at);
+                }
+                Verdict::Swallow
+            }
+            Mouse::Up => match self.stroke.take() {
+                None => Verdict::Pass,
+                Some(stroke) if stroke.drawing => {
+                    writeln!(self.out, "up").unwrap();
+                    Verdict::Swallow
+                }
+                Some(_) => Verdict::ReturnClick,
+            },
+        }
+    }
+
+    /// 긋는 중에 잠금 화면이나 권한 확인 창이 뜨면 버튼을 놓은 신호가 오지 않는다. 그대로 두면 다른 앱의 오른쪽 클릭을 삼킨다.
+    fn cancel_if_front_changed(&mut self) {
+        if self.stroke.as_ref().is_some_and(|stroke| stroke.front != self.window.front()) {
+            self.cancel();
+        }
+    }
+
+    fn cancel(&mut self) {
+        if self.stroke.take().is_some_and(|stroke| stroke.drawing) {
+            writeln!(self.out, "cancel").unwrap();
+        }
+    }
+}
+
+fn say(out: &mut impl Write, kind: &str, (x, y): Point) {
+    writeln!(out, "{kind} {} {}", x as i32, y as i32).unwrap();
+}
+
+type Live = Gesture<os::Tern, io::Stdout>;
+
+// 운영체제가 부르는 함수에는 값을 넘길 수 없어 여기에 둔다. 모두 메인 스레드에서 불린다.
+thread_local!(static GESTURE: RefCell<Option<Live>> = const { RefCell::new(None) });
+
+fn with_gesture<T>(act: impl FnOnce(&mut Live) -> T) -> T {
+    GESTURE.with_borrow_mut(|gesture| act(gesture.as_mut().unwrap()))
+}
+
+/// window.luau가 창을 찾으라고 잠깐 바꿔 두는 제목.
+fn marker() -> String {
+    format!("tern-gestures-{}", process::id())
+}
+
+fn main() {
+    let step = env::args().nth(1).expect("거리 기준(px)이 없다").parse().expect("거리 기준은 숫자다");
+    thread::spawn(|| {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        process::exit(0)
+    });
+    GESTURE.set(Some(Gesture { window: os::Tern::default(), out: io::stdout(), step, stroke: None }));
+    os::run();
+}
+
+#[cfg(windows)]
+mod os {
+    use super::*;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::HiDpi::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, mouse_event};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    const RETURN_CLICK: u32 = WM_APP;
+    const RETURNED: usize = 0x7E3A; // 훅은 우리가 넣은 입력도 다시 받는다. 돌려보낸 클릭을 이 값으로 알아본다
+
+    #[derive(Default)]
+    pub struct Tern {
+        handle: HWND,
+        hook: HHOOK,
+    }
+
+    impl Window for Tern {
+        fn frame_under(&self, at: Point) -> Option<Frame> {
+            let at = POINT { x: at.0 as i32, y: at.1 as i32 };
+            if unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) } != self.handle {
+                return None;
+            }
+            let mut origin = POINT::default();
+            let mut client = RECT::default(); // 왼쪽·위가 늘 0이라 오른쪽·아래 값이 곧 너비·높이다
+            let dpi = unsafe {
+                ClientToScreen(self.handle, &mut origin);
+                GetClientRect(self.handle, &mut client);
+                GetDpiForWindow(self.handle)
+            };
+            let scale = dpi as f64 / 96.0;
+            Some(Frame {
+                origin: (origin.x.into(), origin.y.into()),
+                scale,
+                css_size: (client.right as f64 / scale, client.bottom as f64 / scale),
+            })
+        }
+
+        fn front(&self) -> isize {
+            unsafe { GetForegroundWindow() as isize }
+        }
+    }
+
+    pub fn run() {
+        let mut message = MSG::default();
+        unsafe {
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // 모니터마다 배율이 달라도 실제 픽셀 좌표를 받는다
+            SetTimer(null_mut(), 0, TICK.as_millis() as u32, None);
+            while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                match message.message {
+                    WM_TIMER => with_gesture(follow_window),
+                    RETURN_CLICK => mouse_event(MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_RIGHTUP, 0, 0, 0, RETURNED),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // 맡은 창이 맨 앞이거나 마우스가 그 위에 있을 때만 훅을 건다. 그 밖에는 다른 앱의 마우스에 관여하지 않는다.
+    fn follow_window(gesture: &mut Live) {
+        if gesture.window.handle.is_null() {
+            gesture.window.handle = find_window();
+            if !gesture.window.handle.is_null() {
+                println!("ready");
+            }
+            return;
+        }
+        gesture.cancel_if_front_changed();
+        let mut cursor = POINT::default();
+        unsafe { GetCursorPos(&mut cursor) };
+        let needed = gesture.stroke.is_some()
+            || gesture.window.front() == gesture.window.handle as isize
+            || gesture.window.frame_under((cursor.x.into(), cursor.y.into())).is_some();
+        let hook = &mut gesture.window.hook;
+        if needed && hook.is_null() {
+            *hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), null_mut(), 0) };
+            assert!(!hook.is_null(), "SetWindowsHookEx failed: {}", io::Error::last_os_error());
+        } else if !needed && !hook.is_null() {
+            unsafe { UnhookWindowsHookEx(*hook) };
+            *hook = null_mut();
+        }
+    }
+
+    fn find_window() -> HWND {
+        const DIALOG: u32 = 32770; // 윈도우가 대화 상자에 붙이는 클래스 번호
+        let title: Vec<u16> = marker().encode_utf16().chain([0]).collect();
+        let mut window = null_mut();
+        loop {
+            window = unsafe { FindWindowExW(null_mut(), window, null(), title.as_ptr()) };
+            // Tern이 켜지면서 띄우는 대화 상자는 창 제목을 물려받아 표식까지 같다
+            if window.is_null() || unsafe { GetClassLongW(window, GCW_ATOM) } != DIALOG {
+                return window;
+            }
+        }
+    }
+
+    unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, info: LPARAM) -> LRESULT {
+        let mouse = match message as u32 {
+            WM_RBUTTONDOWN => Some(Mouse::Down),
+            WM_MOUSEMOVE => Some(Mouse::Move),
+            WM_RBUTTONUP => Some(Mouse::Up),
+            _ => None,
+        };
+        if code >= 0
+            && let Some(mouse) = mouse
+            && let MSLLHOOKSTRUCT { pt, dwExtraInfo, .. } = unsafe { *(info as *const MSLLHOOKSTRUCT) }
+            && dwExtraInfo != RETURNED
+        {
+            match with_gesture(|gesture| gesture.on_mouse(mouse, (pt.x.into(), pt.y.into()))) {
+                Verdict::Swallow if mouse != Mouse::Move => return 1, // 움직임까지 막으면 포인터가 멈춘다
+                Verdict::Swallow | Verdict::Pass => {}
+                Verdict::ReturnClick => {
+                    // 훅 안에서 바로 넣으면 윈도우는 훅이 끝나기를, 훅은 입력이 들어가기를 기다린다. 훅이 끝난 뒤에 넣는다.
+                    unsafe { PostThreadMessageW(GetCurrentThreadId(), RETURN_CLICK, 0, 0) };
+                    return 1;
+                }
+            }
+        }
+        unsafe { CallNextHookEx(null_mut(), code, message, info) }
+    }
+}
+
+// 오른쪽 버튼을 가로채려면 시스템 설정 › 개인정보 보호 및 보안 › 손쉬운 사용에서 Tern을 허용해야 한다.
+#[cfg(target_os = "macos")]
+mod os {
+    use super::*;
+    use objc2::MainThreadMarker;
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::{NSApplication, NSWindow, NSWorkspace};
+    use objc2_application_services::*;
+    use objc2_core_foundation::*;
+    use objc2_core_graphics::*;
+    use std::ffi::c_void;
+    use std::os::unix::process::parent_id;
+    use std::ptr::{NonNull, null, null_mut};
+
+    unsafe extern "C" {
+        // 창 번호를 알려 주는 공개 함수가 없다
+        fn _AXUIElementGetWindow(window: &AXUIElement, number: &mut u32) -> AXError;
+    }
+
+    #[derive(Default)]
+    pub struct Tern {
+        number: u32,
+        tap: Option<CFRetained<CFMachPort>>,
+        press: Option<CFRetained<CGEvent>>, // 삼켜 둔 누름. 제스처가 아니면 그대로 돌려준다
+    }
+
+    impl Window for Tern {
+        fn frame_under(&self, at: Point) -> Option<Frame> {
+            // 마우스 신호는 화면 왼쪽 위가 원점이고 AppKit은 왼쪽 아래가 원점이다
+            let from_bottom = CGPoint::new(at.0, CGDisplayBounds(CGMainDisplayID()).size.height - at.1);
+            let top = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(from_bottom, 0, main_thread());
+            if top != self.number as isize {
+                return None;
+            }
+            let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, self.number)?;
+            let list = unsafe { list.cast_unchecked::<CFDictionary<CFString, CFType>>() };
+            let bounds = list.get(0)?.get(unsafe { kCGWindowBounds })?.downcast::<CFDictionary>().ok()?;
+            let mut rect = CGRect::default();
+            unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut rect) }.then_some(Frame {
+                origin: (rect.origin.x, rect.origin.y),
+                scale: 1.0, // 맥의 화면 좌표는 레티나 배율이 이미 빠진 값이다
+                css_size: (rect.size.width, rect.size.height),
+            })
+        }
+
+        fn front(&self) -> isize {
+            autoreleasepool(|_| {
+                let app = NSWorkspace::sharedWorkspace().frontmostApplication();
+                app.map_or(0, |app| app.processIdentifier() as isize)
+            })
+        }
+    }
+
+    fn main_thread() -> MainThreadMarker {
+        MainThreadMarker::new().unwrap()
+    }
+
+    pub fn run() {
+        NSApplication::sharedApplication(main_thread()); // 창 번호를 묻는 AppKit 함수는 창 서버에 연결되어 있어야 한다
+        wait_for_permission();
+        unsafe {
+            let timer = CFRunLoopTimer::new(None, 0.0, TICK.as_secs_f64(), 0, 0, Some(on_tick), null_mut());
+            CFRunLoop::main().unwrap().add_timer(timer.as_deref(), kCFRunLoopCommonModes);
+        }
+        CFRunLoop::run();
+    }
+
+    // 허용하기 전이면 맥이 허용 창을 띄운다. 허용하면 Tern을 다시 켜지 않아도 이어서 시작한다.
+    fn wait_for_permission() {
+        unsafe {
+            let ask = CFDictionary::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(true)]);
+            if !AXIsProcessTrustedWithOptions(Some(ask.as_opaque())) {
+                while !AXIsProcessTrusted() {
+                    thread::sleep(Duration::from_secs(1));
+                }
+            }
+        }
+    }
+
+    unsafe extern "C-unwind" fn on_tick(_timer: *mut CFRunLoopTimer, _info: *mut c_void) {
+        with_gesture(|gesture| {
+            if gesture.window.tap.is_some() {
+                gesture.cancel_if_front_changed();
+            } else if let Some(number) = find_window() {
+                gesture.window.number = number;
+                println!("ready");
+                gesture.window.tap = Some(start_tap());
+            }
+        })
+    }
+
+    fn find_window() -> Option<u32> {
+        let tern = unsafe { AXUIElement::new_application(parent_id() as i32) };
+        // 창 목록에는 지금 보이는 데스크탑의 창만 나온다. Tern이 다른 데스크탑에 있으면 주 창으로 찾는다.
+        let listed = attribute::<CFArray>(&tern, "AXWindows");
+        let listed = listed.iter().flat_map(|windows| unsafe { windows.cast_unchecked::<AXUIElement>() }.iter());
+        listed.chain(attribute::<AXUIElement>(&tern, "AXMainWindow")).find_map(|window| {
+            let title = attribute::<CFString>(&window, "AXTitle")?;
+            let mut number = 0;
+            let found = title.to_string() == marker() && unsafe { _AXUIElementGetWindow(&window, &mut number) } == AXError::Success;
+            found.then_some(number)
+        })
+    }
+
+    fn attribute<T: ConcreteType>(element: &AXUIElement, name: &'static str) -> Option<CFRetained<T>> {
+        let mut value: *const CFType = null();
+        unsafe { element.copy_attribute_value(&CFString::from_static_str(name), NonNull::from(&mut value)) };
+        let value = unsafe { CFRetained::from_raw(NonNull::new(value.cast_mut())?) };
+        value.downcast().ok()
+    }
+
+    fn start_tap() -> CFRetained<CFMachPort> {
+        let events = 1 << CGEventType::RightMouseDown.0 | 1 << CGEventType::RightMouseDragged.0 | 1 << CGEventType::RightMouseUp.0;
+        let (place, order) = (CGEventTapLocation::SessionEventTap, CGEventTapPlacement::HeadInsertEventTap);
+        unsafe {
+            let tap = CGEvent::tap_create(place, order, CGEventTapOptions::Default, events, Some(on_mouse), null_mut());
+            let tap = tap.expect("CGEventTapCreate failed");
+            let source = CFMachPort::new_run_loop_source(None, Some(&tap), 0);
+            CFRunLoop::main().unwrap().add_source(source.as_deref(), kCFRunLoopCommonModes);
+            tap
+        }
+    }
+
+    unsafe extern "C-unwind" fn on_mouse(proxy: CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, _info: *mut c_void) -> *mut CGEvent {
+        with_gesture(|gesture| {
+            let mouse = match kind {
+                CGEventType::RightMouseDown => Mouse::Down,
+                CGEventType::RightMouseDragged => Mouse::Move,
+                CGEventType::RightMouseUp => Mouse::Up,
+                _ => {
+                    // 응답이 늦으면 맥이 가로채기를 끈다. 그사이 버튼을 놓은 신호를 놓쳤을 수 있다.
+                    gesture.cancel();
+                    CGEvent::tap_enable(gesture.window.tap.as_ref().unwrap(), true);
+                    return null_mut();
+                }
+            };
+            let signal = Some(unsafe { event.as_ref() });
+            let at = CGEvent::location(signal);
+            match gesture.on_mouse(mouse, (at.x, at.y)) {
+                Verdict::Pass => event.as_ptr(),
+                Verdict::Swallow => {
+                    if mouse == Mouse::Down {
+                        gesture.window.press = CGEvent::new_copy(signal);
+                    }
+                    null_mut()
+                }
+                Verdict::ReturnClick => {
+                    unsafe { CGEvent::tap_post_event(proxy, gesture.window.press.as_deref()) };
+                    event.as_ptr()
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Mouse::*;
+    use super::*;
+
+    /// 화면의 (1000, 500)에 놓인 800x600 창.
+    struct FakeWindow {
+        front: isize,
+        scale: f64,
+    }
+
+    impl Window for FakeWindow {
+        fn frame_under(&self, at: Point) -> Option<Frame> {
+            let is_inside = (1000.0..1800.0).contains(&at.0) && (500.0..1100.0).contains(&at.1);
+            is_inside.then_some(Frame { origin: (1000.0, 500.0), scale: self.scale, css_size: (800.0 / self.scale, 600.0 / self.scale) })
+        }
+        fn front(&self) -> isize {
+            self.front
+        }
+    }
+
+    fn gesture() -> Gesture<FakeWindow, Vec<u8>> {
+        Gesture { window: FakeWindow { front: 1, scale: 1.0 }, out: vec![], step: 16.0, stroke: None }
+    }
+
+    fn play(events: &[(Mouse, f64, f64)]) -> (Vec<Verdict>, String) {
+        let mut gesture = gesture();
+        let verdicts = events.iter().map(|&(mouse, x, y)| gesture.on_mouse(mouse, (x, y))).collect();
+        (verdicts, String::from_utf8(gesture.out).unwrap())
+    }
+
+    #[test]
+    fn a_15px_wobble_is_returned_as_a_click() {
+        let (verdicts, lines) = play(&[(Down, 1100.0, 600.0), (Move, 1115.0, 600.0), (Up, 1115.0, 600.0)]);
+        assert_eq!(verdicts, [Verdict::Swallow, Verdict::Swallow, Verdict::ReturnClick]);
+        assert_eq!(lines, "");
+    }
+
+    #[test]
+    fn a_16px_drag_is_recorded_from_where_it_started() {
+        let (verdicts, lines) = play(&[(Down, 1100.0, 600.0), (Move, 1100.0, 616.0), (Up, 1100.0, 616.0)]);
+        assert_eq!(verdicts, [Verdict::Swallow, Verdict::Swallow, Verdict::Swallow]);
+        assert_eq!(lines, "size 800 600\ndown 100 100\nmove 100 116\nup\n");
+    }
+
+    #[test]
+    fn a_screen_scaled_to_150_percent_needs_24_screen_px() {
+        let mut gesture = gesture();
+        gesture.window.scale = 1.5;
+        for (mouse, x) in [(Down, 1150.0), (Move, 1173.0), (Move, 1174.0)] {
+            gesture.on_mouse(mouse, (x, 650.0));
+        }
+        assert_eq!(String::from_utf8(gesture.out).unwrap(), "size 533 400\ndown 100 100\nmove 116 100\n");
+    }
+
+    #[test]
+    fn samples_closer_than_4px_are_skipped() {
+        let (_, lines) = play(&[(Down, 1100.0, 600.0), (Move, 1120.0, 600.0), (Move, 1123.0, 600.0), (Move, 1124.0, 600.0)]);
+        assert_eq!(lines, "size 800 600\ndown 100 100\nmove 120 100\nmove 124 100\n");
+    }
+
+    #[test]
+    fn a_press_on_another_window_is_left_alone() {
+        let (verdicts, lines) = play(&[(Down, 10.0, 10.0), (Move, 1100.0, 600.0), (Up, 1100.0, 600.0)]);
+        assert_eq!(verdicts, [Verdict::Pass, Verdict::Pass, Verdict::Pass]);
+        assert_eq!(lines, "");
+    }
+
+    #[test]
+    fn a_new_press_cancels_the_stroke_whose_release_was_lost() {
+        let (verdicts, lines) = play(&[(Down, 1100.0, 600.0), (Move, 1140.0, 600.0), (Down, 10.0, 10.0), (Up, 10.0, 10.0)]);
+        assert_eq!(verdicts[2..], [Verdict::Pass, Verdict::Pass]);
+        assert_eq!(lines, "size 800 600\ndown 100 100\nmove 140 100\ncancel\n");
+    }
+
+    #[test]
+    fn another_app_coming_to_the_front_cancels() {
+        let mut gesture = gesture();
+        gesture.on_mouse(Down, (1100.0, 600.0));
+        gesture.on_mouse(Move, (1140.0, 600.0));
+        gesture.cancel_if_front_changed();
+        gesture.window.front = 2;
+        gesture.cancel_if_front_changed();
+        assert_eq!(gesture.on_mouse(Up, (1140.0, 600.0)), Verdict::Pass);
+        assert_eq!(String::from_utf8(gesture.out).unwrap(), "size 800 600\ndown 100 100\nmove 140 100\ncancel\n");
+    }
+}

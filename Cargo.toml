@@ -1,0 +1,31 @@
+[package]
+name = "gesture"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "gesture"
+path = "gesture.rs"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.60" # 0.61부터는 GNU 툴체인에 dlltool.exe가 따로 있어야 한다
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "objc2-core-foundation", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "HIServices", "AXError", "AXUIElement"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGEvent", "CGEventTypes", "CGGeometry", "CGWindow"] }
+
+[profile.release]
+strip = true
+lto = true
+panic = "abort"
