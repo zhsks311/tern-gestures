@@ -1,4 +1,7 @@
 no_action = "no action"
 stopped = "Mouse gestures stopped"
 restart = "Run tern plugin reload gestures to start them again. {error}"
-helper_missing = "Download the helper: github.com/zhsks311/tern-gestures#install"
+unsupported = "Mouse gestures work on Windows and macOS only"
+download_failed = "Couldn't download the mouse gestures helper"
+download_retry = "Run tern plugin reload gestures to try again. {error}"
+hash_mismatch = "The file differs from the published one."

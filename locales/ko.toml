@@ -1,7 +1,10 @@
 no_action = "동작 없음"
 stopped = "마우스 제스처가 꺼졌습니다"
 restart = "다시 켜려면 tern plugin reload gestures를 실행하세요. {error}"
-helper_missing = "보조 프로그램을 내려받으세요: github.com/zhsks311/tern-gestures#install"
+unsupported = "마우스 제스처는 윈도우와 맥에서만 작동합니다"
+download_failed = "마우스 제스처 보조 프로그램을 내려받지 못했습니다"
+download_retry = "다시 하려면 tern plugin reload gestures를 실행하세요. {error}"
+hash_mismatch = "받은 파일이 공개된 파일과 다릅니다."
 
 [manifest]
 name = "마우스 제스처"
