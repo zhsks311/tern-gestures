@@ -1,0 +1,37 @@
+# 배포판을 올리면 윈도우용과 맥용 보조 프로그램을 만들어 그 배포판에 붙인다.
+name: Build the helper program
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.event.release.tag_name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup default stable-x86_64-pc-windows-gnu # MSVC로 만들면 받는 PC에 VC++ 재배포 패키지가 있어야 한다
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: gh release upload "$TAG" target/release/gesture.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: lipo -create -output gesture target/{aarch64,x86_64}-apple-darwin/release/gesture
+      - run: gh release upload "$TAG" gesture
