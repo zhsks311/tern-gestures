@@ -1,0 +1,10 @@
+# strokes.lines: 새 탭(각진 →↑), 새 탭(모서리가 둥근 →↑), 등록 안 한 ↓→↑, 취소된 →↑, 대각선, 이전 탭(←).
+# 모두 맞게 읽으면 탭 3개 중 가운데가 켜진다. 마지막 ↓→는 놓지 않아서 선과 안내가 떠 있다.
+# 글자 크기가 기본값 13이면 선이 포인터에서 밀려도 그림에 드러나지 않아 20으로 둔다. 선은 (300, 200)에서 시작해 (520, 348)에서 끝나야 한다.
+size 1000 640
+ready
+font 20
+expect-node ".tb-tabs > .tt.on:nth-of-type(2):nth-last-of-type(2)"
+expect-node ".plugin-mount .label"
+wait 300
+shot trail

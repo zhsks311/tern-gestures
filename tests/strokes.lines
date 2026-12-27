@@ -1,0 +1,43 @@
+ready
+size 1000 640
+down 200 300
+move 220 300
+move 260 300
+move 260 280
+move 260 240
+up
+down 200 300
+move 220 300
+move 240 300
+move 256 286
+move 268 270
+move 284 256
+move 288 236
+move 288 210
+up
+down 200 200
+move 200 230
+move 230 230
+move 230 200
+up
+down 200 300
+move 220 300
+move 260 300
+move 260 280
+move 260 240
+cancel
+down 200 200
+move 218 220
+move 238 238
+up
+down 400 300
+move 380 301
+move 340 303
+up
+down 300 200
+move 300 220
+move 302 280
+move 306 340
+move 330 342
+move 400 345
+move 520 348

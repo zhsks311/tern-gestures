@@ -1,0 +1,10 @@
+schema = 1
+id = "gestures"
+name = "마우스 제스처"
+version = "0.1.0"
+description = "오른쪽 버튼을 누른 채 그으면 탭을 옮기고, 열고, 닫습니다. 맥에서는 먼저 sh build.sh를 실행합니다."
+window = "window.luau"
+
+[ui.main]
+entry = "ui.luau"
+styles = ["ui.css"]

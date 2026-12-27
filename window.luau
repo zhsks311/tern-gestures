@@ -1,0 +1,102 @@
+--!strict
+-- Tern은 터미널 위의 마우스를 플러그인에 알려 주지 않으므로 보조 프로그램이 좌표를 한 줄씩 보낸다.
+-- Windows에서는 gesture.exe(gesture.cs), 맥에서는 gesture(gesture.swift)가 뜬다.
+
+local COMMANDS = require("./gestures")
+local MIN_STROKE_PX = 16
+-- 좌표가 정수라서 4px마다 받는 점을 모두 이으면 선이 계단처럼 꺾인다. 이 간격으로 점을 골라 그 사이를 곡선으로 잇는다.
+local BEND_SPACING_PX = 12
+local ARROWS = { L = "←", R = "→", U = "↑", D = "↓" }
+
+local viewBox = ""
+local curve = ""
+local bendX, bendY = 0, 0
+local strokes = ""
+local label = ""
+local anchorX, anchorY = 0, 0
+
+local function direction(dx: number, dy: number): string?
+	local ax, ay = math.abs(dx), math.abs(dy)
+	local isDiagonal = math.min(ax, ay) > math.max(ax, ay) * 0.6
+	if isDiagonal then
+		return nil
+	end
+	if ax > ay then
+		return if dx > 0 then "R" else "L"
+	end
+	return if dy > 0 then "D" else "U"
+end
+
+local function hint(cx: WindowCx): string
+	local arrows = string.gsub(strokes, ".", ARROWS)
+	local command = COMMANDS[strokes]
+	return arrows .. "  " .. (if command then cx.actions:describe(command).label else "동작 없음")
+end
+
+local function begin(x: number, y: number)
+	curve, strokes, label = `M{x} {y}`, "", ""
+	bendX, bendY = x, y
+	anchorX, anchorY = x, y
+	tern.ui.mount("trail", { slot = "overlay.panel", model = { viewBox = viewBox, trail = curve, label = label } })
+end
+
+local function extend(x: number, y: number, cx: WindowCx)
+	if math.max(math.abs(x - bendX), math.abs(y - bendY)) >= BEND_SPACING_PX then
+		curve ..= `Q{bendX} {bendY} {(bendX + x) / 2} {(bendY + y) / 2}`
+		bendX, bendY = x, y
+	end
+	local dx, dy = x - anchorX, y - anchorY
+	if math.max(math.abs(dx), math.abs(dy)) >= MIN_STROKE_PX then
+		anchorX, anchorY = x, y
+		local dir = direction(dx, dy)
+		if dir and string.sub(strokes, -1) ~= dir then
+			strokes ..= dir
+			label = hint(cx)
+		end
+	end
+	tern.ui.update("trail", { viewBox = viewBox, trail = `{curve}Q{bendX} {bendY} {x} {y}`, label = label })
+end
+
+local function finish(cx: WindowCx)
+	tern.ui.unmount("trail")
+	local command = COMMANDS[strokes]
+	if command then
+		cx:command(command)
+	end
+end
+
+-- Tern은 플러그인에 창 핸들을 알려 주지 않는다. 보조 프로그램이 자기 창을 찾을 때까지만 창 제목을 표식으로 바꾼다.
+local marker: string? = nil
+
+local helper = tern.process.spawn({ tern.plugin.dir .. "/gesture", tostring(MIN_STROKE_PX) }, {
+	stdout = function(line: string, maybeCx: WindowCx?)
+		local cx = assert(maybeCx)
+		if line == "ready" then
+			marker = nil
+			tern.chrome.refresh()
+		elseif line == "up" then
+			finish(cx)
+		elseif line == "cancel" then
+			tern.ui.unmount("trail")
+		else
+			local kind, x, y = string.match(line, "^(%a+) (%-?%d+) (%-?%d+)$")
+			if kind == "size" then
+				viewBox = `0 0 {x} {y}`
+			elseif kind == "down" then
+				begin(tonumber(x) :: number, tonumber(y) :: number)
+			elseif kind == "move" then
+				extend(tonumber(x) :: number, tonumber(y) :: number, cx)
+			else
+				error("보조 프로그램이 알 수 없는 줄을 보냈습니다: " .. line)
+			end
+		end
+	end,
+	exit = function(result: SpawnExit, cx: WindowCx?)
+		assert(cx):toast("error", "마우스 제스처가 꺼졌습니다", `다시 켜려면 tern plugin reload gestures를 실행하세요. {result.stderr}`)
+	end,
+})
+
+marker = `tern-gestures-{helper.pid}`
+tern.chrome.window_title(function()
+	return marker
+end)
