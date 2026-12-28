@@ -17,8 +17,8 @@
     "authorLogin": "the-pr-butler[bot]"
   },
   "labels": {
-    "enabled": false,
-    "createMissing": false
+    "enabled": true,
+    "createMissing": true
   },
   "watch": {
     "ignoreCheckNames": [

@@ -7,7 +7,7 @@
     "issueAssessment": false,
     "tools": false,
     "evidence": true,
-    "summary": false,
+    "summary": true,
     "related": false,
     "fixInstructions": false,
     "fix": false,
