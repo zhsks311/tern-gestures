@@ -52,7 +52,8 @@ Tested with Tern 1.0.4 on Windows 11 and on an Apple silicon Mac. The macOS help
 Open Tern's command palette (Ctrl+Shift+P, or ⌘K on a Mac) and run **Change mouse gestures**.
 
 - **To change a gesture,** pick it, then pick a command. Pick "no action" to turn the gesture off.
-- **To add a gesture,** pick **Add a gesture…**, draw it, then pick a command.
+- **To add a gesture,** pick **Add a gesture…**, draw up, down, left and right in any order, then pick a command. Diagonals and free shapes don't count.
+- **To delete a gesture you added,** pick it, then pick **Delete this gesture**.
 - **To change the line color,** pick **Line color…**, then a color or your own color code.
 
 You can use every command the palette lists, including those of other plugins. Your changes stay when you update or reinstall.

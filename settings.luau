@@ -74,7 +74,11 @@ end
 local function choose_command(cx: WindowCx, strokes: string)
 	local current = settings.command_for(strokes)
 	local items = command_items(cx, current)
-	table.insert(items, 1, { label = t("no_action"), command = false, current = current == nil })
+	if DEFAULTS[strokes] then
+		table.insert(items, 1, { label = t("no_action"), command = false, current = current == nil })
+	elseif (tern.kv.get("gestures") or {})[strokes] ~= nil then
+		table.insert(items, 1, { label = t("delete_gesture") }) -- command가 없어서, 고르면 저장한 값이 지워진다
+	end
 	cx:pick({ items = items, placeholder = t("choose_command", { strokes = settings.arrows(strokes) }), action = t("save") }):next(function(chosen, _, pickedCx)
 		if not chosen then
 			return
@@ -82,14 +86,24 @@ local function choose_command(cx: WindowCx, strokes: string)
 		local changed = tern.kv.get("gestures") or {}
 		changed[strokes] = chosen.command
 		tern.kv.set("gestures", changed)
-		pickedCx:toast("success", `{settings.arrows(strokes)}  {chosen.label}`)
+		local result = if chosen.command == nil then t("gesture_deleted") else chosen.label
+		pickedCx:toast("success", `{settings.arrows(strokes)}  {result}`)
 	end)
+end
+
+local function ask_to_draw(cx: WindowCx, level: ToastLevel, text: string)
+	drawing_new_until = os.clock() + DRAW_WITHIN_SECONDS
+	cx:toast(level, text, t("draw_how"))
 end
 
 -- 새 제스처를 그어 달라고 한 뒤 처음 그은 획이면, 실행하지 않고 연결할 명령을 묻는다.
 function settings.take_new(cx: WindowCx, strokes: string): boolean
-	if strokes == "" or not is_new_stroke then
+	if not is_new_stroke then
 		return false
+	end
+	if strokes == "" then -- 대각선은 방향으로 읽지 않는다
+		ask_to_draw(cx, "warning", t("draw_again"))
+		return true
 	end
 	drawing_new_until = 0
 	choose_command(cx, strokes)
@@ -153,7 +167,14 @@ tern.command({
 	title = t("edit_title"),
 	icon = "pencil",
 	run = function(cx: WindowCx)
-		local items: { PickItem } = {}
+		local items: { PickItem } = {
+			{
+				label = t("add_gesture"),
+				choose = function(pickedCx: WindowCx)
+					ask_to_draw(pickedCx, "info", t("draw_now"))
+				end,
+			},
+		}
 		for _, strokes in all_strokes() do
 			table.insert(items, {
 				label = settings.arrows(strokes),
@@ -164,14 +185,6 @@ tern.command({
 				end,
 			})
 		end
-		table.insert(items, {
-			label = t("add_gesture"),
-			group = t("more"),
-			choose = function(pickedCx: WindowCx)
-				drawing_new_until = os.clock() + DRAW_WITHIN_SECONDS
-				pickedCx:toast("info", t("draw_now"))
-			end,
-		})
 		table.insert(items, { label = t("line_color"), group = t("more"), choose = choose_color })
 		table.insert(items, {
 			label = t("reset"),
