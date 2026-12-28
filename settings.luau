@@ -2,6 +2,7 @@
 -- 사용자가 고른 제스처와 선 색을 읽고, 명령 팔레트에서 바꾸게 한다.
 -- 바꾼 것만 데이터 폴더(tern.kv)에 둔다. 플러그인을 다시 설치하거나 업데이트해도 남는다.
 
+local command_items = require("./commands")
 local DEFAULTS = require("./gestures")
 local t = tern.i18n.t
 
@@ -72,16 +73,8 @@ end
 
 local function choose_command(cx: WindowCx, strokes: string)
 	local current = settings.command_for(strokes)
-	local items: { PickItem } = { { label = t("no_action"), command = false, current = current == nil } }
-	for _, action in cx.actions:list() do
-		table.insert(items, {
-			label = action.label,
-			detail = action.keys and action.keys[1],
-			group = action.group,
-			command = action.id,
-			current = action.id == current,
-		})
-	end
+	local items = command_items(cx, current)
+	table.insert(items, 1, { label = t("no_action"), command = false, current = current == nil })
 	cx:pick({ items = items, placeholder = t("choose_command", { strokes = settings.arrows(strokes) }), action = t("save") }):next(function(chosen, _, pickedCx)
 		if not chosen then
 			return
