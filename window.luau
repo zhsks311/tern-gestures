@@ -5,7 +5,7 @@
 local with_helper = require("./helper")
 require("./messages")
 local settings = require("./settings")
-local update = require("./update")
+require("./update")
 local t = tern.i18n.t
 local MIN_STROKE_PX = 16
 -- 좌표가 정수라서 4px마다 받는 점을 모두 이으면 선이 계단처럼 꺾인다. 이 간격으로 점을 골라 그 사이를 곡선으로 잇는다.
@@ -78,7 +78,8 @@ with_helper(function(path: string)
 			if line == "ready" then
 				marker = nil
 				tern.chrome.refresh()
-				if update.is_first_run then
+				if tern.kv.get("hint_pending") then
+					tern.kv.set("hint_pending", nil)
 					local palette_key = if tern.runtime.os == "macos" then "⌘K" else "Ctrl+Shift+P"
 					cx:toast("success", t("installed"), t("installed_how", { key = palette_key }))
 				end
