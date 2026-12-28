@@ -90,11 +90,11 @@ Tern keeps the plugin's data folder, which holds the helper program. To delete t
 
 Tern does not report mouse drags over a terminal to plugins. So this plugin starts a small helper program built from [gesture.rs](gesture.rs).
 
-- **Runs:** one helper per Tern window, which ends when the window closes or the plugin is turned off. `tern plugin install`, only when you run the update.
+- **Runs:** one helper per Tern window, which ends when the window closes or the plugin is turned off. `tern ctl`, when you jump between messages, to find the message on screen and scroll to it. `tern plugin install`, only when you run the update.
 - **Watches:** the mouse, never the keyboard. On Windows it hooks the mouse only while Tern is in front or the pointer is over it. On macOS it receives only right-button events.
 - **Contacts:** GitHub only. It downloads the helper from [this repository's release](https://github.com/zhsks311/tern-gestures/releases/tag/v0.1.0) once, and reads the version number in this repository once a day.
 - **Checks:** the helper runs only if its SHA-256 matches the one written in [helper.luau](helper.luau).
-- **Writes:** the helper and a small settings file in the plugin's data folder.
+- **Writes:** the helper and two small files, your settings and the last scroll, in the plugin's data folder.
 
 ## Build the helper yourself
 
