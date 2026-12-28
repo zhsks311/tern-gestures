@@ -26,5 +26,11 @@
   "labels": {
     "enabled": false,
     "createMissing": false
+  },
+  "watch": {
+    "ignoreCheckNames": [
+      "PR Butler",
+      "CodeRabbit"
+    ]
   }
 }
