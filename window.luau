@@ -2,17 +2,17 @@
 -- Tern은 터미널 위의 마우스를 플러그인에 알려 주지 않으므로 보조 프로그램이 좌표를 한 줄씩 보낸다.
 -- 보조 프로그램의 소스는 gesture.rs 하나다. 실행 파일을 찾고 내려받는 일은 helper.luau가 한다.
 
-local COMMANDS = require("./gestures")
 local with_helper = require("./helper")
 require("./messages")
+local settings = require("./settings")
 local t = tern.i18n.t
 local MIN_STROKE_PX = 16
 -- 좌표가 정수라서 4px마다 받는 점을 모두 이으면 선이 계단처럼 꺾인다. 이 간격으로 점을 골라 그 사이를 곡선으로 잇는다.
 local BEND_SPACING_PX = 12
-local ARROWS = { L = "←", R = "→", U = "↑", D = "↓" }
 
 local viewBox = ""
 local curve = ""
+local color = ""
 local bendX, bendY = 0, 0
 local strokes = ""
 local label = ""
@@ -30,17 +30,13 @@ local function direction(dx: number, dy: number): string?
 	return if dy > 0 then "D" else "U"
 end
 
-local function hint(cx: WindowCx): string
-	local arrows = string.gsub(strokes, ".", ARROWS)
-	local command = COMMANDS[strokes]
-	return arrows .. "  " .. (if command then cx.actions:describe(command).label else t("no_action"))
-end
-
 local function begin(x: number, y: number)
 	curve, strokes, label = `M{x} {y}`, "", ""
 	bendX, bendY = x, y
 	anchorX, anchorY = x, y
-	tern.ui.mount("trail", { slot = "overlay.panel", model = { viewBox = viewBox, trail = curve, label = label } })
+	color = settings.color()
+	settings.begin_stroke()
+	tern.ui.mount("trail", { slot = "overlay.panel", model = { viewBox = viewBox, color = color, trail = curve, label = label } })
 end
 
 local function extend(x: number, y: number, cx: WindowCx)
@@ -54,22 +50,16 @@ local function extend(x: number, y: number, cx: WindowCx)
 		local dir = direction(dx, dy)
 		if dir and string.sub(strokes, -1) ~= dir then
 			strokes ..= dir
-			label = hint(cx)
+			label = settings.arrows(strokes) .. "  " .. settings.hint(cx, strokes)
 		end
 	end
-	tern.ui.update("trail", { viewBox = viewBox, trail = `{curve}Q{bendX} {bendY} {x} {y}`, label = label })
+	tern.ui.update("trail", { viewBox = viewBox, color = color, trail = `{curve}Q{bendX} {bendY} {x} {y}`, label = label })
 end
 
 local function finish(cx: WindowCx)
 	tern.ui.unmount("trail")
-	local command = COMMANDS[strokes]
-	if not command then
-		return
-	end
-	if string.sub(command, 1, 7) == "plugin." then
-		cx:action(command)
-	else
-		cx:command(command) -- cx:action은 실행 중인 프로그램이 있는 탭도 묻지 않고 닫는다
+	if not settings.take_new(cx, strokes) then
+		settings.run(cx, strokes)
 	end
 end
 
