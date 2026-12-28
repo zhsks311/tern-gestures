@@ -41,6 +41,11 @@ end
 
 -- 설치하면 Tern이 플러그인을 다시 불러오므로, 끝났다는 알림은 새로 뜬 쪽이 띄운다.
 local function install(latest: string, cx: WindowCx)
+	-- 직접 만든 보조 프로그램은 플러그인 폴더 안에서 돈다. 윈도우는 도는 프로그램을 지우지 못하게 해서, Tern이 옛 폴더를 지우다 실패로 끝나고 폴더가 남는다.
+	if tern.runtime.os == "windows" and tern.fs.exists("gesture.exe") then
+		cx:toast("error", t("update_own_build"), t("update_own_build_how"))
+		return
+	end
 	tern.kv.set("updating", true)
 	cx:toast("info", t("updating", { version = latest }))
 	tern.process.run({ "tern", "plugin", "install", REPOSITORY, "--force" }, { cwd = tern.plugin.data }, function(result, runCx)
