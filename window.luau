@@ -78,6 +78,11 @@ with_helper(function(path: string)
 			if line == "ready" then
 				marker = nil
 				tern.chrome.refresh()
+				if tern.kv.get("hint_pending") then
+					tern.kv.set("hint_pending", nil)
+					local palette_key = if tern.runtime.os == "macos" then "⌘K" else "Ctrl+Shift+P"
+					cx:toast("success", t("installed"), t("installed_how", { key = palette_key }))
+				end
 			elseif line == "up" then
 				finish(cx)
 			elseif line == "cancel" then

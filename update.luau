@@ -8,6 +8,11 @@ local LATEST_MANIFEST = "https://raw.githubusercontent.com/zhsks311/tern-gesture
 local DAY_SECONDS = 24 * 60 * 60
 local HOUR_MS = 60 * 60 * 1000
 
+-- 처음 설치하면 바꾸는 방법을 한 번 알려 준다. 보조 프로그램을 받지 못하면 제스처가 켜지지 않으므로, 켜져서 window.luau가 알려 줄 때까지 남겨 둔다.
+if tern.kv.get("checked_at") == nil then
+	tern.kv.set("hint_pending", true)
+end
+
 local function version_of(manifest: string): (string?, number)
 	local major, minor, patch = string.match(manifest, 'version = "(%d+)%.(%d+)%.(%d+)"')
 	if not major then

@@ -1,6 +1,8 @@
 no_action = "no action"
 previous_message = "Jump to my previous message"
 next_message = "Jump to my next message"
+installed = "Mouse gestures are on"
+installed_how = "To change them, open the command palette ({key}) and run \"Change mouse gestures\"."
 stopped = "Mouse gestures stopped"
 restart = "Run tern plugin reload gestures to start them again. {error}"
 unsupported = "Mouse gestures work on Windows and macOS only"
