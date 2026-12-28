@@ -4,7 +4,10 @@
 
 local command_items = require("./commands")
 local DEFAULTS = require("./gestures")
+local send_message = require("./send")
 local t = tern.i18n.t
+
+type Action = string | { message: string } -- 실행할 명령의 이름, 또는 omp에 보낼 문장
 
 local ARROWS = { L = "←", R = "→", U = "↑", D = "↓" }
 local THEME_COLOR = "currentColor"
@@ -32,7 +35,7 @@ function settings.color(): string
 	return tern.kv.get("color") or THEME_COLOR
 end
 
-function settings.command_for(strokes: string): string?
+local function action_for(strokes: string): Action?
 	local changed = (tern.kv.get("gestures") or {})[strokes]
 	if changed == nil then
 		return DEFAULTS[strokes]
@@ -41,11 +44,14 @@ function settings.command_for(strokes: string): string?
 end
 
 -- 명령을 등록한 플러그인이 꺼졌거나 지워졌으면 nil이다.
-local function label_of(cx: WindowCx, command: string?): string?
-	local ok, action = pcall(function()
-		return cx.actions:describe(assert(command))
+local function label_of(cx: WindowCx, action: Action?): string?
+	if type(action) == "table" then
+		return t("send", { message = action.message })
+	end
+	local ok, command = pcall(function()
+		return cx.actions:describe(assert(action))
 	end)
-	return if ok then action.label else nil
+	return if ok then command.label else nil
 end
 
 function settings.begin_stroke()
@@ -56,24 +62,50 @@ function settings.hint(cx: WindowCx, strokes: string): string
 	if is_new_stroke then
 		return t("new_gesture")
 	end
-	return label_of(cx, settings.command_for(strokes)) or t("no_action")
+	return label_of(cx, action_for(strokes)) or t("no_action")
 end
 
 function settings.run(cx: WindowCx, strokes: string)
-	local command = settings.command_for(strokes)
-	if not command or not label_of(cx, command) then
+	local action = action_for(strokes)
+	if not action or not label_of(cx, action) then
 		return
 	end
-	if string.sub(command, 1, 7) == "plugin." then
-		cx:action(command)
+	if type(action) == "table" then
+		send_message(cx, action.message)
+	elseif string.sub(action, 1, 7) == "plugin." then
+		cx:action(action)
 	else
-		cx:command(command) -- cx:action은 실행 중인 프로그램이 있는 탭도 묻지 않고 닫는다
+		cx:command(action) -- cx:action은 실행 중인 프로그램이 있는 탭도 묻지 않고 닫는다
 	end
 end
 
+local function save(cx: WindowCx, strokes: string, action: (Action | boolean)?, result: string)
+	local changed = tern.kv.get("gestures") or {}
+	changed[strokes] = action
+	tern.kv.set("gestures", changed)
+	cx:toast("success", `{settings.arrows(strokes)}  {result}`)
+end
+
+local function write_message(cx: WindowCx, strokes: string, current: string?)
+	cx:prompt({ value = current, placeholder = t("message_example"), action = t("save") }):next(function(typed, _, typedCx)
+		local message = string.match(typed or "", "^%s*(.-)%s*$") :: string
+		if message ~= "" then
+			save(typedCx, strokes, { message = message }, t("send", { message = message }))
+		end
+	end)
+end
+
 local function choose_command(cx: WindowCx, strokes: string)
-	local current = settings.command_for(strokes)
-	local items = command_items(cx, current)
+	local current = action_for(strokes)
+	local message = if type(current) == "table" then current.message else nil
+	local items = command_items(cx, if type(current) == "string" then current else nil)
+	table.insert(items, 1, {
+		label = t("write_message"),
+		detail = message,
+		group = t("group_chat"),
+		is_message = true,
+		current = message ~= nil,
+	})
 	if DEFAULTS[strokes] then
 		table.insert(items, 1, { label = t("no_action"), command = false, current = current == nil })
 	elseif (tern.kv.get("gestures") or {})[strokes] ~= nil then
@@ -83,11 +115,11 @@ local function choose_command(cx: WindowCx, strokes: string)
 		if not chosen then
 			return
 		end
-		local changed = tern.kv.get("gestures") or {}
-		changed[strokes] = chosen.command
-		tern.kv.set("gestures", changed)
-		local result = if chosen.command == nil then t("gesture_deleted") else chosen.label
-		pickedCx:toast("success", `{settings.arrows(strokes)}  {result}`)
+		if chosen.is_message then
+			write_message(pickedCx, strokes, message)
+			return
+		end
+		save(pickedCx, strokes, chosen.command, if chosen.command == nil then t("gesture_deleted") else chosen.label)
 	end)
 end
 
@@ -178,7 +210,7 @@ tern.command({
 		for _, strokes in all_strokes() do
 			table.insert(items, {
 				label = settings.arrows(strokes),
-				detail = label_of(cx, settings.command_for(strokes)) or t("no_action"),
+				detail = label_of(cx, action_for(strokes)) or t("no_action"),
 				group = t("gestures"),
 				choose = function(pickedCx: WindowCx)
 					choose_command(pickedCx, strokes)

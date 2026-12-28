@@ -53,6 +53,7 @@ Open Tern's command palette (Ctrl+Shift+P, or ⌘K on a Mac) and run **Change mo
 
 - **To change a gesture,** pick it, then pick a command. Pick "no action" to turn the gesture off.
 - **To add a gesture,** pick **Add a gesture…**, draw up, down, left and right in any order, then pick a command. Diagonals and free shapes don't count.
+- **To send omp a message you often type,** pick **Send a message to omp…** instead of a command and type it, such as "Commit and push". It is sent only when the chat's input box is empty.
 - **To delete a gesture you added,** pick it, then pick **Delete this gesture**.
 - **To change the line color,** pick **Line color…**, then a color or your own color code.
 

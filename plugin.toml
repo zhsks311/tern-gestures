@@ -1,7 +1,7 @@
 schema = 1
 id = "gestures"
 name = "Mouse Gestures"
-version = "0.1.1"
+version = "0.1.2"
 description = "Hold the right button and draw to switch, open and close tabs."
 window = "window.luau"
 
