@@ -162,6 +162,10 @@ local function register(id: string, in_shell: string, without_ctl: string, choos
 			end
 			busy_until = os.clock() + BUSY_SECONDS
 			find_current(cx, pane, sent, function(current, nowCx)
+				if nowCx.session:focused() ~= pane then -- 위치를 읽는 사이 다른 칸으로 옮겼다. 명령은 지금 칸에 실행되므로 그만둔다
+					busy_until = 0
+					return
+				end
 				local index = choose(current, #sent)
 				if index < 1 or index > #sent then
 					busy_until = 0
