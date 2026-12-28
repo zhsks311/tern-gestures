@@ -24,6 +24,9 @@
 	color: var(--t1);
 	font-size: 15px;
 	white-space: pre;
+	max-width: 70%;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .label:empty {
