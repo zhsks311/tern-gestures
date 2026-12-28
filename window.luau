@@ -1,8 +1,9 @@
 --!strict
 -- Tern은 터미널 위의 마우스를 플러그인에 알려 주지 않으므로 보조 프로그램이 좌표를 한 줄씩 보낸다.
--- 보조 프로그램의 소스는 gesture.rs 하나다. 윈도우에서는 gesture.exe, 맥에서는 gesture가 뜬다.
+-- 보조 프로그램의 소스는 gesture.rs 하나다. 실행 파일을 찾고 내려받는 일은 helper.luau가 한다.
 
 local COMMANDS = require("./gestures")
+local with_helper = require("./helper")
 local t = tern.i18n.t
 local MIN_STROKE_PX = 16
 -- 좌표가 정수라서 4px마다 받는 점을 모두 이으면 선이 계단처럼 꺾인다. 이 간격으로 점을 골라 그 사이를 곡선으로 잇는다.
@@ -66,43 +67,41 @@ local function finish(cx: WindowCx)
 	end
 end
 
--- 저장소에는 실행 파일이 없다. 실행 파일이 들어오면 Tern이 폴더가 바뀐 것을 보고 플러그인을 다시 불러온다.
-if not tern.fs.exists(if tern.runtime.os == "windows" then "gesture.exe" else "gesture") then
-	error(t("helper_missing"), 0) -- 0을 빼면 앞에 파일 경로가 붙어 알림에서 주소가 잘린다
-end
-
 -- Tern은 플러그인에 창 핸들을 알려 주지 않는다. 보조 프로그램이 자기 창을 찾을 때까지만 창 제목을 표식으로 바꾼다.
 local marker: string? = nil
-
-local helper = tern.process.spawn({ tern.plugin.dir .. "/gesture", tostring(MIN_STROKE_PX) }, {
-	stdout = function(line: string, maybeCx: WindowCx?)
-		local cx = assert(maybeCx)
-		if line == "ready" then
-			marker = nil
-			tern.chrome.refresh()
-		elseif line == "up" then
-			finish(cx)
-		elseif line == "cancel" then
-			tern.ui.unmount("trail")
-		else
-			local kind, x, y = string.match(line, "^(%a+) (%-?%d+) (%-?%d+)$")
-			if kind == "size" then
-				viewBox = `0 0 {x} {y}`
-			elseif kind == "down" then
-				begin(tonumber(x) :: number, tonumber(y) :: number)
-			elseif kind == "move" then
-				extend(tonumber(x) :: number, tonumber(y) :: number, cx)
-			else
-				error("unknown line from the helper: " .. line)
-			end
-		end
-	end,
-	exit = function(result: SpawnExit, cx: WindowCx?)
-		assert(cx):toast("error", t("stopped"), t("restart", { error = result.stderr }))
-	end,
-})
-
-marker = `tern-gestures-{helper.pid}`
 tern.chrome.window_title(function()
 	return marker
+end)
+
+with_helper(function(path: string)
+	local helper = tern.process.spawn({ path, tostring(MIN_STROKE_PX) }, {
+		cwd = tern.plugin.data, -- 정하지 않으면 플러그인 폴더에서 돌아서, 윈도우가 그 폴더를 잠가 업데이트가 실패한다
+		stdout = function(line: string, maybeCx: WindowCx?)
+			local cx = assert(maybeCx)
+			if line == "ready" then
+				marker = nil
+				tern.chrome.refresh()
+			elseif line == "up" then
+				finish(cx)
+			elseif line == "cancel" then
+				tern.ui.unmount("trail")
+			else
+				local kind, x, y = string.match(line, "^(%a+) (%-?%d+) (%-?%d+)$")
+				if kind == "size" then
+					viewBox = `0 0 {x} {y}`
+				elseif kind == "down" then
+					begin(tonumber(x) :: number, tonumber(y) :: number)
+				elseif kind == "move" then
+					extend(tonumber(x) :: number, tonumber(y) :: number, cx)
+				else
+					error("unknown line from the helper: " .. line)
+				end
+			end
+		end,
+		exit = function(result: SpawnExit, cx: WindowCx?)
+			assert(cx):toast("error", t("stopped"), t("restart", { error = result.stderr }))
+		end,
+	})
+	marker = `tern-gestures-{helper.pid}`
+	tern.chrome.refresh()
 end)
