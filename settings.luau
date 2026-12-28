@@ -19,6 +19,7 @@ local COLORS = {
 local DRAW_WITHIN_SECONDS = 15
 
 local drawing_new_until = 0
+local is_new_stroke = false -- 긋기 시작할 때 정한다. 놓을 때 정하면, 긋는 도중 시간이 지난 획이 원래 명령을 실행한다
 
 local settings = {}
 
@@ -46,8 +47,12 @@ local function label_of(cx: WindowCx, command: string?): string?
 	return if ok then action.label else nil
 end
 
+function settings.begin_stroke()
+	is_new_stroke = os.clock() < drawing_new_until
+end
+
 function settings.hint(cx: WindowCx, strokes: string): string
-	if os.clock() < drawing_new_until then
+	if is_new_stroke then
 		return t("new_gesture")
 	end
 	return label_of(cx, settings.command_for(strokes)) or t("no_action")
@@ -90,7 +95,7 @@ end
 
 -- 새 제스처를 그어 달라고 한 뒤 처음 그은 획이면, 실행하지 않고 연결할 명령을 묻는다.
 function settings.take_new(cx: WindowCx, strokes: string): boolean
-	if strokes == "" or os.clock() >= drawing_new_until then
+	if strokes == "" or not is_new_stroke then
 		return false
 	end
 	drawing_new_until = 0

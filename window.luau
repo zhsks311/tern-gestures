@@ -35,6 +35,7 @@ local function begin(x: number, y: number)
 	bendX, bendY = x, y
 	anchorX, anchorY = x, y
 	color = settings.color()
+	settings.begin_stroke()
 	tern.ui.mount("trail", { slot = "overlay.panel", model = { viewBox = viewBox, color = color, trail = curve, label = label } })
 end
 
