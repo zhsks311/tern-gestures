@@ -8,6 +8,8 @@ local LATEST_MANIFEST = "https://raw.githubusercontent.com/zhsks311/tern-gesture
 local DAY_SECONDS = 24 * 60 * 60
 local HOUR_MS = 60 * 60 * 1000
 
+local is_first_run = tern.kv.get("checked_at") == nil -- 처음 켜지면 아래의 check_daily가 바로 적는다. 다시 설치해도 남는다
+
 local function version_of(manifest: string): (string?, number)
 	local major, minor, patch = string.match(manifest, 'version = "(%d+)%.(%d+)%.(%d+)"')
 	if not major then
@@ -82,4 +84,4 @@ tern.command({
 
 check_daily()
 
-return nil
+return { is_first_run = is_first_run }
