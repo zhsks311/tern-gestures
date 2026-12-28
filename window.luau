@@ -5,6 +5,7 @@
 local with_helper = require("./helper")
 require("./messages")
 local settings = require("./settings")
+require("./update")
 local t = tern.i18n.t
 local MIN_STROKE_PX = 16
 -- 좌표가 정수라서 4px마다 받는 점을 모두 이으면 선이 계단처럼 꺾인다. 이 간격으로 점을 골라 그 사이를 곡선으로 잇는다.
