@@ -1,7 +1,11 @@
 """완료 기준 1 (send-here): 문장은 긋기 시작한 칸의 omp에만 간다. 어느 칸인지 알 수 없거나 칸이 아니면 보내지 않고 이유를 알린다."""
 
+import shutil
+import threading
 import time
 import unittest
+from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 import live
@@ -9,8 +13,9 @@ from live import wait_until
 
 LEFT, RIGHT = (300, 350), (900, 350)
 TAB_BAR = (900, 20)
-SENTENCE = "커밋하고 푸시해줘"
-SAVED = {"gestures": {"DL": {"message": SENTENCE}, "UR": {"message": SENTENCE}}}
+SENTENCE, OTHER = "커밋하고 푸시해줘", "테스트를 돌려줘"
+MESSAGES = {"DL": SENTENCE, "UR": OTHER}
+SAVED = {"gestures": {strokes: {"message": message} for strokes, message in MESSAGES.items()}}
 
 OUTSIDE = "Start the stroke on the omp chat that should get it."
 UNKNOWN = "Couldn't tell which pane the stroke started on. Click the omp chat and draw again."
@@ -18,8 +23,17 @@ NOT_READY = "It is sent only to an omp chat whose input box is empty."
 
 
 class SendTest(unittest.TestCase):
-    def start(self, **settings):
-        self.tern = self.enterContext(live.running_tern(saved=SAVED, **settings))
+    def start(self, replace_ctl=None, **settings):
+        """replace_ctl(플러그인 폴더)로 시험용으로 설치한 플러그인의 ctl.luau를 바꿀 수 있다."""
+        install = live.install_plugin
+
+        def install_and_replace():
+            install()
+            if replace_ctl:
+                replace_ctl(live.HOME / "cfg/plugins/gestures")
+
+        with mock.patch.object(live, "install_plugin", install_and_replace):
+            self.tern = self.enterContext(live.running_tern(saved=SAVED, **settings))
         self.chats = {}  # 칸 번호 → 그 칸의 omp 대화
 
     def open_omp(self, name):
@@ -41,27 +55,48 @@ class SendTest(unittest.TestCase):
             time.sleep(0.3)
         self.fail(f"{pane}번 칸으로 가지 못했다")
 
-    def received(self):
-        return {pane: chat.received() for pane, chat in self.chats.items()}
+    def toast(self):
+        return self.tern.text(".toast")
 
-    def expect_sent(self, pane, start, strokes="DL", step=60):
-        """start에서 그으면 문장이 pane의 omp에만 한 번 가고, 입력 위치도 그 칸으로 온다."""
-        expected = self.received()
-        expected[pane].append(SENTENCE)
-        self.tern.draw(start, strokes, step=step)
-        wait_until(lambda: self.received() != expected | {pane: expected[pane][:-1]}, f"{start}에서 그은 문장이 omp에 가는 것", seconds=5)
+    def delivered(self):
+        """omp마다 받은 문장, 그리고 입력창이나 대기열에 있는 문장. None은 어느 대화인지 모르는 요청이다."""
+        found = {None: [texts for texts in self.tern.model.requests if not any(texts[0].endswith(f"{chat.name} 1") for chat in self.chats.values())]}
+        for pane, chat in self.chats.items():
+            dock = self.tern.text(f"{chat.pane} .sf-dock")
+            found[pane] = chat.received(), {message: dock.count(message) for message in MESSAGES.values()}
+        return found
+
+    @contextmanager
+    def expect(self, sent=(), reason=None, queued=False):
+        """안에서 그은 획의 결과를 모든 omp에서 본다. sent는 (칸, 문장)의 목록이다. reason이 있으면 보내지 않았다는 알림이 떠야 한다."""
+        wait_until(lambda: not self.toast(), "앞 획의 알림이 사라지는 것")
+        before = expected = self.delivered()
+        for pane, message in sent:
+            received, waiting = expected[pane]
+            after = (received, waiting | {message: waiting[message] + 1}) if queued else (received + [message], waiting)
+            expected = expected | {pane: after}
+        yield
+        wait_until(lambda: self.toast() if reason else self.delivered() != before, "획의 결과가 나오는 것", seconds=8)
         time.sleep(1)  # 다른 칸에 늦게 가는 것까지 본다
-        self.assertEqual(expected, self.received())
+        toast = self.toast()
+        self.assertEqual(expected, self.delivered())
+        if reason:
+            self.assertIn("The message was not sent", toast)
+            self.assertIn(reason, toast)
+        else:
+            self.assertEqual("", toast)
+
+    def expect_sent(self, pane, start, strokes="DL", step=60, queued=False):
+        """start에서 그으면 문장이 pane의 omp에만 한 번 가고, 입력 위치도 그 칸으로 온다."""
+        with self.expect(sent=[(pane, MESSAGES[strokes])], queued=queued):
+            self.tern.draw(start, strokes, step=step)
         self.assertEqual(pane, self.tern.focused())
 
     def expect_not_sent(self, start, reason, strokes="DL"):
         """start에서 그으면 문장이 어느 omp에도 가지 않고, 이유가 보이고, 입력 위치도 그대로다."""
-        expected, focused = self.received(), self.tern.focused()
-        self.tern.draw(start, strokes)
-        wait_until(lambda: "The message was not sent" in self.tern.text(".toast"), "보내지 않았다는 알림이 뜨는 것", seconds=5)
-        self.assertIn(reason, self.tern.text(".toast"))
-        time.sleep(1)
-        self.assertEqual(expected, self.received())
+        focused = self.tern.focused()
+        with self.expect(reason=reason):
+            self.tern.draw(start, strokes)
         self.assertEqual(focused, self.tern.focused())
 
 
@@ -89,11 +124,33 @@ class TwoConversations(SendTest):
     def test_cancelled_stroke(self):
         self.tern.draw(LEFT, "DL", release="cancel")
         time.sleep(1)
-        self.assertEqual({self.left: [], self.right: []}, self.received())
+        self.assertEqual({self.left: [], self.right: []}, {pane: chat.received() for pane, chat in self.chats.items()})
+        self.assertEqual("", self.toast())
         self.assertEqual(self.right, self.tern.focused())
 
     def test_stroke_from_the_tab_bar(self):
         self.expect_not_sent(TAB_BAR, OUTSIDE)
+
+    def test_stroke_from_the_divider(self):
+        self.expect_not_sent((602, 350), OUTSIDE)
+
+    def test_busy_conversations(self):
+        """omp가 답하는 중이면 문장은 그 omp의 대기열에 들어가고, 답이 끝나면 그 omp에만 간다."""
+        self.tern.model.may_answer.clear()
+        for pane, start in ((self.left, LEFT), (self.right, RIGHT)):
+            self.expect_sent(pane, start)
+        self.expect_sent(self.left, LEFT, "UR", queued=True)
+        self.expect_sent(self.right, RIGHT, queued=True)
+        self.tern.model.may_answer.set()
+        idle = {SENTENCE: 0, OTHER: 0}
+        done = {None: [], self.left: ([SENTENCE, OTHER], idle), self.right: ([SENTENCE, SENTENCE], idle)}
+        wait_until(lambda: self.delivered() == done, "대기하던 문장이 그 omp에 가는 것")
+
+    def test_two_strokes_in_a_row(self):
+        """앞 획의 칸을 찾는 동안 다른 칸에서 다른 문장을 그어도 섞이지 않는다."""
+        for _ in range(3):
+            with self.expect(sent=[(self.left, SENTENCE), (self.right, OTHER)]):
+                self.tern.feed(*self.tern.stroke(LEFT, "DL"), "up", *self.tern.stroke(RIGHT, "UR"), "up")
 
     def test_conversation_with_a_draft(self):
         self.focus(self.left)
@@ -203,22 +260,301 @@ class SilentTern(SendTest):
     """Tern이 창 명령에 답하지 않아 어느 칸인지 알 수 없다."""
 
     def test_nothing_is_sent(self):
-        install = live.install_plugin
-
-        def install_without_ctl():
-            install()
-            ctl = live.HOME / "cfg/plugins/gestures/ctl.luau"
+        def ask_nothing(plugin):
+            ctl = plugin / "ctl.luau"
             code = ctl.read_text("utf-8")
             assert '"tern", "ctl"' in code
             ctl.write_text(code.replace('"tern", "ctl"', '"tern", "no-such-command"'), "utf-8")
 
-        with mock.patch.object(live, "install_plugin", install_without_ctl):
-            self.start()
+        self.start(ask_nothing)
         self.open_omp("left")
         self.open("split_right")
         self.open_omp("right")
         self.expect_not_sent(LEFT, UNKNOWN)
         self.expect_not_sent(RIGHT, UNKNOWN)
+
+
+class HeldTern(SendTest):
+    """Tern의 답을 정해 둔 단계에서 붙잡고, 그사이 화면을 바꾼다. 단계의 이름은 hold.luau에 있다.
+
+    플러그인은 pick-1과 dump-1로 화면을 읽고, dump-2로 다시 읽어 확인한다. 떠 있는 칸이면 state-1과 state-3도 견준다(state-2는 명령을 실행할 칸을 찾는 데 쓴다)."""
+
+    def setUp(self):
+        def hold_ctl(plugin):
+            (plugin / "ctl.luau").rename(plugin / "real_ctl.luau")
+            shutil.copy(Path(__file__).with_name("hold.luau"), plugin / "ctl.luau")
+            self.change_plugin(plugin)
+
+        self.start(hold_ctl)
+        self.left = self.open_omp("left")
+        self.open("split_right")
+        self.right = self.open_omp("right")
+
+    def change_plugin(self, plugin):
+        pass
+
+    def draw_until(self, *steps, start=LEFT, release="up"):
+        """start에서 긋고, 플러그인이 steps에 모두 닿아 붙잡힐 때까지 기다린다."""
+        folder = live.DATA / "hold"
+        folder.mkdir(exist_ok=True)
+        for step in steps:
+            (folder / f"{step}.held").unlink(missing_ok=True)
+            (folder / step).touch()
+        (folder / "round").write_text(str(time.monotonic_ns()))
+        self.tern.draw(start, "DL", release=release)
+        for step in steps:
+            wait_until((folder / f"{step}.held").exists, f"{step}에서 붙잡히는 것", seconds=8)
+
+    def move_on(self, step, until=None):
+        """step에서 놓아 준다. until이 있으면 그 단계에서 다시 붙잡는다."""
+        folder = live.DATA / "hold"
+        if until:
+            (folder / f"{until}.held").unlink(missing_ok=True)
+            (folder / until).touch()
+        (folder / step).unlink()
+        if until:
+            wait_until((folder / f"{until}.held").exists, f"{until}에서 붙잡히는 것", seconds=8)
+
+    def is_left_of(self, a, b):
+        return self.tern.elements(self.chats[a].pane)[0][0] < self.tern.elements(self.chats[b].pane)[0][0]
+
+
+class SlowTern(HeldTern):
+    """칸을 찾는 동안 화면이 바뀌거나 답이 늦다."""
+
+    def test_late_confirmation(self):
+        """처음 본 것은 제때 읽었고 확인만 늦었다. 화면이 그대로면 늦게라도 그 칸에 간다."""
+        for start, pane in ((LEFT, self.left), (RIGHT, self.right)):
+            with self.expect(sent=[(pane, SENTENCE)]):
+                self.draw_until("dump-2-ask", start=start)
+                time.sleep(1)
+                self.move_on("dump-2-ask")
+
+    def test_late_first_look(self):
+        """긋기 시작한 순간의 화면이었는지 알 수 없을 만큼 늦게 읽었다."""
+        for step in ("pick-1-ask", "pick-1-answer", "dump-1-ask", "dump-1-answer"):
+            with self.subTest(step), self.expect(reason=UNKNOWN):
+                self.draw_until(step)
+                time.sleep(0.6)
+                self.move_on(step)
+
+    def test_focus_moves(self):
+        # 입력 위치가 갔다 돌아온다. 자리를 짚는 동안만 왼쪽 칸에 있고, 답을 받을 때는 오른쪽 칸에 있다.
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("pick-1-ask")
+            self.focus(self.left)
+            self.move_on("pick-1-ask", until="pick-1-answer")
+            self.focus(self.right)
+            self.move_on("pick-1-answer")
+        self.assertEqual(self.right, self.tern.focused())
+        for back in (False, True):
+            self.focus(self.right)
+            with self.subTest(back=back), self.expect(sent=[(self.left, SENTENCE)]):
+                self.draw_until("dump-2-ask")
+                self.focus(self.left)
+                if back:
+                    self.focus(self.right)
+                self.move_on("dump-2-ask")
+            self.assertEqual(self.left, self.tern.focused())
+
+    def test_panes_swap_places(self):
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("dump-2-ask")
+            self.focus(self.right)
+            self.tern.run("move_pane:left")
+            wait_until(lambda: self.is_left_of(self.right, self.left), "두 칸이 자리를 바꾸는 것")
+            self.move_on("dump-2-ask")
+        # 바뀐 자리에서 다시 긋고, 확인하는 화면만 자리가 바뀐 동안 읽는다
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("dump-2-ask")
+            self.tern.run("move_pane:right")
+            wait_until(lambda: self.is_left_of(self.left, self.right), "두 칸이 자리를 바꾸는 것")
+            self.move_on("dump-2-ask", until="dump-2-answer")
+            self.tern.run("move_pane:left")
+            wait_until(lambda: self.is_left_of(self.right, self.left), "두 칸이 제자리로 오는 것")
+            self.move_on("dump-2-answer")
+        self.expect_sent(self.right, LEFT)
+
+    def test_tab_changes(self):
+        self.open("new_tab")
+        other_left = self.open_omp("other")
+        self.open("split_right")
+        self.open_omp("another")
+        self.tern.run("previous_tab")
+        wait_until(lambda: self.tern.focused() == self.right, "앞 탭으로 가는 것")
+
+        def go(action, pane):
+            self.tern.run(action)
+            wait_until(lambda: self.tern.focused() == pane, "탭이 바뀌는 것")
+
+        another = next(reversed(self.chats))
+        with self.expect(reason=UNKNOWN):  # 다른 탭으로 가서 머문다
+            self.draw_until("dump-2-ask")
+            go("next_tab", another)
+            self.move_on("dump-2-ask")
+        go("previous_tab", self.right)
+        with self.expect(reason=UNKNOWN):  # 다른 탭에 있는 동안 화면을 읽고 돌아온다
+            self.draw_until("dump-2-ask")
+            go("next_tab", another)
+            self.move_on("dump-2-ask", until="dump-2-answer")
+            go("previous_tab", self.right)
+            self.move_on("dump-2-answer")
+        with self.expect(reason=UNKNOWN):  # 칸을 찾은 뒤, 놓기 전에 다른 탭으로 간다
+            self.tern.draw(LEFT, "DL", release=None)
+            time.sleep(1)
+            go("next_tab", another)
+            self.tern.feed("up")
+        self.assertEqual(another, self.tern.focused())
+        self.expect_sent(other_left, LEFT)
+
+    def test_target_closes(self):
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("dump-2-ask")
+            self.focus(self.left)
+            self.tern.ctl("close")
+            wait_until(lambda: self.tern.focused() == self.right, "왼쪽 칸이 닫히는 것")
+            self.move_on("dump-2-ask")
+        self.expect_sent(self.right, LEFT)
+
+    def test_target_closes_before_release(self):
+        with self.expect(reason=UNKNOWN):
+            self.tern.draw(LEFT, "DL", release=None)
+            time.sleep(1)
+            self.focus(self.left)
+            self.tern.ctl("close")
+            wait_until(lambda: self.tern.focused() == self.right, "왼쪽 칸이 닫히는 것")
+            self.tern.feed("up")
+
+    def resize(self, width):
+        self.tern.ctl(f"resize {width} 700")
+        wait_until(lambda: self.tern.state("viewport")[0] == width, "창 크기가 바뀌는 것")
+
+    def test_window_resized(self):
+        place = (520, 350)  # 창 너비가 1200이면 왼쪽, 900이면 오른쪽 칸이다
+        with self.expect(reason=UNKNOWN):  # 긋기 시작한 직후, 처음 읽기 전에 바뀐다
+            self.resize(900)
+            self.tern.draw(place, "DL")
+        self.resize(1200)
+        with self.expect(reason=UNKNOWN):  # 확인하기 전에 바뀐다
+            self.draw_until("dump-2-ask", start=place)
+            self.resize(900)
+            self.move_on("dump-2-ask")
+        self.resize(1200)
+        with self.expect(reason=UNKNOWN):  # 바뀐 동안 확인하고 돌아온다
+            self.draw_until("dump-2-ask", start=place)
+            self.resize(900)
+            self.move_on("dump-2-ask", until="dump-2-answer")
+            self.resize(1200)
+            self.move_on("dump-2-answer")
+        self.expect_sent(self.left, place)
+
+    def test_divider_moves(self):
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("dump-2-ask", start=(520, 350))
+            self.tern.run("size_pane:third")
+            time.sleep(1)
+            self.move_on("dump-2-ask")
+
+    def open_palette(self):
+        self.tern.run("palette")
+        wait_until(lambda: "#pal" in self.tern.ctl("pick 600 250")["path"], "명령 팔레트가 열리는 것")
+
+    def close_palette(self):
+        self.tern.ctl("key Escape")
+        wait_until(lambda: "#pal" not in self.tern.ctl("pick 600 250")["path"], "명령 팔레트가 닫히는 것")
+
+    def test_stroke_from_the_palette(self):
+        """팔레트 위에서 긋기 시작했으면, 놓기 전에 팔레트가 닫혀도 그 뒤의 omp에 가지 않는다."""
+        for close_left in (False, True):  # 칸이 둘일 때와 하나일 때
+            if close_left:
+                self.focus(self.left)
+                self.tern.ctl("close")
+                wait_until(lambda: self.tern.focused() == self.right, "왼쪽 칸이 닫히는 것")
+            self.open_palette()
+            with self.subTest(close_left=close_left), self.expect(reason=OUTSIDE):
+                self.tern.draw((400, 250), "DL", release=None)
+                time.sleep(0.5)
+                self.close_palette()
+                self.tern.feed("up")
+            self.open_palette()
+            with self.subTest(close_left=close_left, late=True), self.expect(reason=UNKNOWN):  # 읽기 전에 닫힌다
+                self.draw_until("pick-1-ask", start=(400, 250), release=None)
+                self.close_palette()
+                time.sleep(0.5)
+                self.move_on("pick-1-ask")
+                self.tern.feed("up")
+        self.expect_sent(self.right, LEFT)
+
+    def test_floating_panes_move(self):
+        self.tern.ctl("pip float br")
+        self.focus(self.left)
+        self.open("split_right")
+        other = self.open_omp("other")
+        self.tern.ctl("pip float tr")
+        self.focus(self.left)
+        time.sleep(1)
+
+        def middle(pane):
+            x, y, width, height = self.tern.elements(self.chats[pane].pane)[0]
+            return round(x + width / 2), round(y + height / 2)
+
+        def swap(right_corner, other_corner):
+            self.tern.ctl(f'pip corner "#1" {right_corner}')
+            self.tern.ctl(f'pip corner "#2" {other_corner}')
+            time.sleep(1)
+
+        place = middle(self.right)
+        self.expect_sent(self.right, place)
+        self.focus(self.left)
+        time.sleep(1)
+        with self.expect(reason=UNKNOWN):  # 짚은 뒤 두 칸이 자리를 바꾼다
+            self.draw_until("state-3-ask", start=place)
+            swap("tr", "br")
+            self.move_on("state-3-ask")
+        self.expect_sent(other, place)
+        self.focus(self.left)
+        time.sleep(1)
+        with self.expect(reason=UNKNOWN):  # 자리가 바뀐 동안 칸 번호를 읽고 돌아온다
+            self.draw_until("state-3-ask", start=place)
+            time.sleep(0.5)  # 함께 묻는 dump-2는 자리가 바뀌기 전에 읽는다
+            swap("br", "tr")
+            self.move_on("state-3-ask", until="state-3-answer")
+            swap("tr", "br")
+            self.move_on("state-3-answer")
+
+
+class SwappedBeforeTheFirstLook(HeldTern):
+    """첫 답이 늦은 것만으로 멈추지 않게 제한 시간을 늘리고, 칸의 배치가 바뀐 것을 알아차리는지 본다."""
+
+    def change_plugin(self, plugin):
+        panes = plugin / "panes.luau"
+        code = panes.read_text("utf-8")
+        assert "READ_WITHIN_SECONDS = 0.5" in code
+        panes.write_text(code.replace("READ_WITHIN_SECONDS = 0.5", "READ_WITHIN_SECONDS = 5"), "utf-8")
+
+    def test_panes_swap_places(self):
+        """움직임을 끈 화면에서는 자리가 바로 바뀌어, 처음과 마지막에 읽은 화면이 같다."""
+        self.tern.ctl("reduce-motion on")
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("pick-1-ask", "dump-1-ask")
+            swap = threading.Thread(target=self.tern.run, args=("move_pane:left",))  # 자리는 바로 바뀌지만 답은 0.5초쯤 뒤에 온다
+            swap.start()
+            self.move_on("pick-1-ask")
+            self.move_on("dump-1-ask")
+            swap.join()
+        self.assertTrue(self.is_left_of(self.right, self.left))
+
+
+class StrayOmp(SendTest):
+    """시험용 설정으로 켜지지 않은 omp에는 획을 보내기 전에 시험이 멈춘다."""
+
+    def test_open_omp_fails(self):
+        self.start()
+        live.write_omp_settings(self.tern.model.server_port, "Demo model")  # 이름이 다른 것만으로 멈춰야 한다
+        with self.assertRaisesRegex(AssertionError, "가짜 모델에 연결되는 것"):
+            self.open_omp("chat")
+        self.assertIn("Demo model", self.tern.text(".sf-dock"))
+        self.assertEqual([], self.tern.model.requests)
 
 
 if __name__ == "__main__":

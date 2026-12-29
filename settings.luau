@@ -9,7 +9,7 @@ local send_message = require("./send")
 local t = tern.i18n.t
 
 type Action = string | { message: string } -- 실행할 명령의 이름, 또는 omp에 보낼 문장
-export type WithPane = (cx: WindowCx, must_know: boolean, act: panes.Act) -> ()
+export type WithPane = (cx: WindowCx, is_message: boolean, act: panes.Act) -> ()
 
 local ARROWS = { L = "←", R = "→", U = "↑", D = "↓" }
 local THEME_COLOR = "currentColor"
@@ -45,6 +45,16 @@ local function action_for(strokes: string): Action?
 	return changed or nil -- 사용자가 비운 제스처는 false로 저장한다
 end
 
+--- 문장을 보내는 제스처가 하나라도 있는가.
+function settings.has_message(): boolean
+	for _, action in tern.kv.get("gestures") or {} do
+		if type(action) == "table" then
+			return true
+		end
+	end
+	return false
+end
+
 -- 명령을 등록한 플러그인이 꺼졌거나 지워졌으면 nil이다.
 local function label_of(cx: WindowCx, action: Action?): string?
 	if type(action) == "table" then
@@ -67,15 +77,13 @@ function settings.hint(cx: WindowCx, strokes: string): string
 	return label_of(cx, action_for(strokes)) or t("no_action")
 end
 
-local function focus(cx: WindowCx, pane: number)
+local function is_in_view(cx: WindowCx, pane: number): boolean
 	local focused = cx.session:focused()
-	if focused and cx.session:tab_of(pane) == cx.session:tab_of(focused) then -- 찾는 사이 닫히거나 탭이 바뀌었을 수 있다
-		cx.layout:focus(pane)
-	end
+	return focused ~= nil and cx.session:tab_of(pane) == cx.session:tab_of(focused) -- 찾는 사이 닫히거나 탭이 바뀌었을 수 있다
 end
 
 --- 명령은 그은 자리의 칸으로 입력 위치를 옮긴 뒤 실행한다. 칸이 아닌 곳에서 그었으면 옮기지 않는다.
---- 문장은 그은 자리의 칸을 알 때만 그 칸에 보내고, 보낸 뒤에 입력 위치를 옮긴다.
+--- 문장은 그은 자리의 칸을 알고 그 칸이 아직 보일 때만 그 칸에 보내고, 보낸 뒤에 입력 위치를 옮긴다.
 function settings.run(cx: WindowCx, strokes: string, with_pane: WithPane)
 	local action = action_for(strokes)
 	if not action or not label_of(cx, action) then
@@ -83,15 +91,18 @@ function settings.run(cx: WindowCx, strokes: string, with_pane: WithPane)
 	end
 	if type(action) == "table" then
 		with_pane(cx, true, function(pane, paneCx, is_outside)
+			if pane and not is_in_view(paneCx, pane) then
+				pane = nil
+			end
 			if send_message(paneCx, action.message, pane, is_outside) then
-				focus(paneCx, assert(pane))
+				paneCx.layout:focus(assert(pane))
 			end
 		end)
 		return
 	end
 	with_pane(cx, false, function(pane, paneCx)
-		if pane then
-			focus(paneCx, pane)
+		if pane and is_in_view(paneCx, pane) then
+			paneCx.layout:focus(pane)
 		end
 		if string.sub(action, 1, 7) == "plugin." then
 			paneCx:action(action)
