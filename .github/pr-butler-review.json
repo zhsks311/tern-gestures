@@ -18,7 +18,8 @@
   },
   "review": {
     "policyAuthority": null,
-    "commentImages": true
+    "commentImages": true,
+    "deep": true
   },
   "provider": {
     "kind": "anthropic-messages",
@@ -40,7 +41,7 @@
     "maxModelCallsPerGroup": 20,
     "maxModelCallsPerDay": 300,
     "maxInputTokens": 98304,
-    "maxOutputTokens": 8192,
+    "maxOutputTokens": 24576,
     "requestTimeoutSeconds": 300,
     "runTimeoutSeconds": 900
   }
