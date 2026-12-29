@@ -20,12 +20,12 @@ English | [한국어](README.ko.md)
 | → ↑ | New tab |
 | ↓ → | Close tab |
 | ← ↑ | Reopen closed tab |
-| ↑ | Scroll to top |
-| ↓ | Scroll to bottom |
-| ↑ ↓ ↑ | Jump to the last message you sent. Again: the one before it |
-| ↓ ↑ ↓ | Come back down one message at a time |
+| ↑ | Jump to the last message you sent. Again: the one before it |
+| ↓ | Come back down one message at a time, then to the bottom |
+| ↑ ↓ ↑ | Scroll to top |
+| ↓ ↑ ↓ | Scroll to bottom |
 
-In a shell, the last two jump between the commands you ran.
+In a shell, ↑ and ↓ jump between the commands you ran.
 
 Changed your mind? Keep drawing until the label says "no action", then let go.
 
