@@ -35,7 +35,6 @@ class WheelTabs(unittest.TestCase):
         time.sleep(1)  # 늦게 일어나는 일까지 본다
         self.assertEqual((count, active), self.tabs())
 
-    @unittest.expectedFailure
     def test_each_notch_moves_one_tab(self):
         self.tern.feed("wheel up")
         self.expect_tabs_stay(3, 1)
@@ -44,7 +43,6 @@ class WheelTabs(unittest.TestCase):
         self.tern.feed("wheel up", "wheel down", "wheel down")  # 빠르게 굴려 한꺼번에 온 줄
         self.expect_tabs_stay(3, 3)
 
-    @unittest.expectedFailure
     def test_wheel_drops_the_stroke_being_drawn(self):
         self.tern.draw((600, 300), "DR", release=None)  # 놓았으면 탭을 닫는 제스처
         wait_until(lambda: "Close tab" in self.tern.text(".plugin-mount .label"), "안내가 뜨는 것")

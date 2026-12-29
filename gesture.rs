@@ -1,11 +1,13 @@
-// Tern 창 위에서 누른 오른쪽 드래그를 잡아 stdout에 한 줄씩 쓴다. window.luau가 띄우고, stdin이 닫히면 끝난다.
+// Tern 창 위에서 누른 오른쪽 드래그와, 누른 채 굴린 휠을 잡아 stdout에 한 줄씩 쓴다. window.luau가 띄우고, stdin이 닫히면 끝난다.
 //   ready       맡은 창을 찾았다
 //   size W H    창 안쪽 크기. down 바로 앞에 보낸다
 //   down X Y    제스처가 시작된 지점. step 이상 움직였을 때 처음 보낸다
 //   move X Y    지나간 지점
 //   up          버튼을 놓았다
-//   cancel      버튼을 놓았는지 알 수 없어 그만둔다
+//   cancel      그리던 제스처를 그만둔다. 버튼을 놓았는지 알 수 없거나, 긋다가 휠을 굴렸다
+//   wheel up    오른쪽 버튼을 누른 채 휠을 위로 한 칸 굴렸다. 아래로 굴리면 wheel down이다
 // 좌표는 Tern 화면의 CSS px이다. step 미만으로 움직였으면 제스처가 아니므로 오른쪽 클릭을 그대로 돌려보낸다.
+// 휠을 굴린 누름은 휠 동작으로 끝난다. 놓아도 오른쪽 클릭을 돌려보내지 않고 up도 보내지 않는다.
 // 판단은 모두 Gesture가 하고, mod os는 운영체제를 부르기만 한다. 윈도우는 build.cmd, 맥은 build.sh로 만든다.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -17,6 +19,8 @@ use std::{env, process, thread};
 const MIN_SAMPLE_DISTANCE: f64 = 4.0;
 /// 맡을 창을 찾고, 긋는 중에 앞 창이 바뀌었는지 살피는 간격.
 const TICK: Duration = Duration::from_millis(100);
+/// 휠 한 칸. 윈도우가 쓰는 값(WHEEL_DELTA)이고 맥의 값도 여기에 맞춘다. 정밀 휠은 이보다 작은 값을 여러 번 보낸다.
+const NOTCH: i32 = 120;
 
 type Point = (f64, f64);
 
@@ -46,6 +50,8 @@ enum Mouse {
     Down,
     Move,
     Up,
+    /// 세로로 굴린 양. 위가 양수다.
+    Wheel(i32),
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,12 +62,20 @@ enum Verdict {
     ReturnClick,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Pressed,
+    Drawing,
+    /// 휠을 굴렸다. 아직 한 칸이 되지 않은 양을 모은다.
+    Rolling(i32),
+}
+
 struct Stroke {
     frame: Frame,
     front: isize,
     start: Point,
     last: Point,
-    drawing: bool,
+    phase: Phase,
 }
 
 struct Gesture<W, O> {
@@ -78,17 +92,21 @@ impl<W: Window, O: Write> Gesture<W, O> {
                 self.cancel();
                 let Some(frame) = self.window.frame_under(at) else { return Verdict::Pass };
                 let start = frame.to_css(at);
-                self.stroke = Some(Stroke { frame, front: self.window.front(), start, last: start, drawing: false });
+                self.stroke = Some(Stroke { frame, front: self.window.front(), start, last: start, phase: Phase::Pressed });
                 Verdict::Swallow
             }
             Mouse::Move => {
                 let Some(stroke) = &mut self.stroke else { return Verdict::Pass };
                 let at = stroke.frame.to_css(at);
                 let moved = (at.0 - stroke.last.0).abs().max((at.1 - stroke.last.1).abs());
-                let needed = if stroke.drawing { MIN_SAMPLE_DISTANCE } else { self.step };
+                let needed = match stroke.phase {
+                    Phase::Pressed => self.step,
+                    Phase::Drawing => MIN_SAMPLE_DISTANCE,
+                    Phase::Rolling(_) => return Verdict::Swallow,
+                };
                 if moved >= needed {
-                    if !stroke.drawing {
-                        stroke.drawing = true;
+                    if stroke.phase == Phase::Pressed {
+                        stroke.phase = Phase::Drawing;
                         say(&mut self.out, "size", stroke.frame.css_size);
                         say(&mut self.out, "down", stroke.start);
                     }
@@ -97,14 +115,33 @@ impl<W: Window, O: Write> Gesture<W, O> {
                 }
                 Verdict::Swallow
             }
-            Mouse::Up => match self.stroke.take() {
+            Mouse::Up => match self.stroke.take().map(|stroke| stroke.phase) {
                 None => Verdict::Pass,
-                Some(stroke) if stroke.drawing => {
+                Some(Phase::Pressed) => Verdict::ReturnClick,
+                Some(Phase::Drawing) => {
                     writeln!(self.out, "up").unwrap();
                     Verdict::Swallow
                 }
-                Some(_) => Verdict::ReturnClick,
+                Some(Phase::Rolling(_)) => Verdict::Swallow,
             },
+            Mouse::Wheel(amount) => {
+                let Some(stroke) = &mut self.stroke else { return Verdict::Pass };
+                let gathered = match stroke.phase {
+                    Phase::Pressed => 0,
+                    Phase::Drawing => {
+                        writeln!(self.out, "cancel").unwrap();
+                        0
+                    }
+                    // 방향을 바꾸면 남은 양을 버린다. 그러지 않으면 되돌린 첫 칸에 탭이 넘어가지 않는다.
+                    Phase::Rolling(rest) if rest.signum() == -amount.signum() => 0,
+                    Phase::Rolling(rest) => rest,
+                } + amount;
+                for _ in 0..(gathered / NOTCH).abs() {
+                    writeln!(self.out, "wheel {}", if amount > 0 { "up" } else { "down" }).unwrap();
+                }
+                stroke.phase = Phase::Rolling(gathered % NOTCH);
+                Verdict::Swallow
+            }
         }
     }
 
@@ -116,7 +153,7 @@ impl<W: Window, O: Write> Gesture<W, O> {
     }
 
     fn cancel(&mut self) {
-        if self.stroke.take().is_some_and(|stroke| stroke.drawing) {
+        if self.stroke.take().is_some_and(|stroke| stroke.phase == Phase::Drawing) {
             writeln!(self.out, "cancel").unwrap();
         }
     }
@@ -250,16 +287,16 @@ mod os {
     }
 
     unsafe extern "system" fn on_mouse(code: i32, message: WPARAM, info: LPARAM) -> LRESULT {
-        let mouse = match message as u32 {
-            WM_RBUTTONDOWN => Some(Mouse::Down),
-            WM_MOUSEMOVE => Some(Mouse::Move),
-            WM_RBUTTONUP => Some(Mouse::Up),
-            _ => None,
-        };
         if code >= 0
-            && let Some(mouse) = mouse
-            && let MSLLHOOKSTRUCT { pt, dwExtraInfo, .. } = unsafe { *(info as *const MSLLHOOKSTRUCT) }
+            && let MSLLHOOKSTRUCT { pt, mouseData, dwExtraInfo, .. } = unsafe { *(info as *const MSLLHOOKSTRUCT) }
             && dwExtraInfo != RETURNED
+            && let Some(mouse) = match message as u32 {
+                WM_RBUTTONDOWN => Some(Mouse::Down),
+                WM_MOUSEMOVE => Some(Mouse::Move),
+                WM_RBUTTONUP => Some(Mouse::Up),
+                WM_MOUSEWHEEL => Some(Mouse::Wheel(((mouseData >> 16) as i16).into())), // 굴린 양은 위쪽 16비트에 있다
+                _ => None,
+            }
         {
             match with_gesture(|gesture| gesture.on_mouse(mouse, (pt.x.into(), pt.y.into()))) {
                 Verdict::Swallow if mouse != Mouse::Move => return 1, // 움직임까지 막으면 포인터가 멈춘다
@@ -281,7 +318,7 @@ mod os {
     use super::*;
     use objc2::MainThreadMarker;
     use objc2::rc::autoreleasepool;
-    use objc2_app_kit::{NSApplication, NSWindow, NSWorkspace};
+    use objc2_app_kit::{NSApplication, NSEvent, NSWindow, NSWorkspace};
     use objc2_application_services::*;
     use objc2_core_foundation::*;
     use objc2_core_graphics::*;
@@ -293,6 +330,10 @@ mod os {
         // 창 번호를 알려 주는 공개 함수가 없다
         fn _AXUIElementGetWindow(window: &AXUIElement, number: &mut u32) -> AXError;
     }
+
+    /// 트랙패드와 매직 마우스는 칸 없이 px로 굴린다. 이만큼(세 줄)을 한 칸으로 친다.
+    // ponytail: 어림값이다. 진짜 기기로 굴려 보고 탭이 너무 빨리 넘어가면 키운다.
+    const PX_PER_NOTCH: i64 = 30;
 
     #[derive(Default)]
     pub struct Tern {
@@ -387,7 +428,8 @@ mod os {
     }
 
     fn start_tap() -> CFRetained<CFMachPort> {
-        let events = 1 << CGEventType::RightMouseDown.0 | 1 << CGEventType::RightMouseDragged.0 | 1 << CGEventType::RightMouseUp.0;
+        let kinds = [CGEventType::RightMouseDown, CGEventType::RightMouseDragged, CGEventType::RightMouseUp, CGEventType::ScrollWheel];
+        let events = kinds.iter().fold(0, |events, kind| events | 1 << kind.0);
         let (place, order) = (CGEventTapLocation::SessionEventTap, CGEventTapPlacement::HeadInsertEventTap);
         unsafe {
             let tap = CGEvent::tap_create(place, order, CGEventTapOptions::Default, events, Some(on_mouse), null_mut());
@@ -398,12 +440,35 @@ mod os {
         }
     }
 
+    /// 손으로 굴린 세로 휠의 양. 가로로 굴렸거나 손을 뗀 뒤 관성으로 도는 중이면 0이다.
+    fn wheel_amount(event: &CGEvent) -> i32 {
+        let read = |field| CGEvent::integer_value_field(Some(event), field);
+        if read(CGEventField::ScrollWheelEventMomentumPhase) != 0 {
+            return 0;
+        }
+        let amount = if read(CGEventField::ScrollWheelEventIsContinuous) != 0 {
+            (read(CGEventField::ScrollWheelEventPointDeltaAxis1) * NOTCH as i64 / PX_PER_NOTCH) as i32
+        } else {
+            // 칸이 있는 휠은 한 칸에 신호가 하나 온다. 값은 빨리 굴릴수록 커지고 천천히 굴리면 1보다 작아서 방향만 쓴다.
+            let lines = CGEvent::double_value_field(Some(event), CGEventField::ScrollWheelEventFixedPtDeltaAxis1);
+            if lines == 0.0 { 0 } else { NOTCH * lines.signum() as i32 }
+        };
+        // "자연스러운 스크롤"을 켜면 맥이 방향을 뒤집어 보낸다. 손이 굴린 방향으로 되돌린다.
+        let is_inverted = autoreleasepool(|_| NSEvent::eventWithCGEvent(event).is_some_and(|event| event.isDirectionInvertedFromDevice()));
+        if is_inverted { -amount } else { amount }
+    }
+
     unsafe extern "C-unwind" fn on_mouse(proxy: CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, _info: *mut c_void) -> *mut CGEvent {
         with_gesture(|gesture| {
             let mouse = match kind {
                 CGEventType::RightMouseDown => Mouse::Down,
                 CGEventType::RightMouseDragged => Mouse::Move,
                 CGEventType::RightMouseUp => Mouse::Up,
+                CGEventType::ScrollWheel if gesture.stroke.is_none() => return event.as_ptr(),
+                CGEventType::ScrollWheel => match wheel_amount(unsafe { event.as_ref() }) {
+                    0 => return event.as_ptr(),
+                    amount => Mouse::Wheel(amount),
+                },
                 _ => {
                     // 응답이 늦으면 맥이 가로채기를 끈다. 그사이 버튼을 놓은 신호를 놓쳤을 수 있다.
                     gesture.cancel();
@@ -503,6 +568,68 @@ mod tests {
         let (verdicts, lines) = play(&[(Down, 1100.0, 600.0), (Move, 1140.0, 600.0), (Down, 10.0, 10.0), (Up, 10.0, 10.0)]);
         assert_eq!(verdicts[2..], [Verdict::Pass, Verdict::Pass]);
         assert_eq!(lines, "size 800 600\ndown 100 100\nmove 140 100\ncancel\n");
+    }
+
+    #[test]
+    fn a_wheel_without_the_right_button_is_left_alone() {
+        let (verdicts, lines) = play(&[
+            (Wheel(120), 1100.0, 600.0),
+            (Down, 1100.0, 600.0),
+            (Up, 1100.0, 600.0),
+            (Wheel(-120), 1100.0, 600.0),
+            (Down, 10.0, 10.0), // 다른 창에서 누른 버튼
+            (Wheel(120), 1100.0, 600.0),
+        ]);
+        assert_eq!(verdicts[0], Verdict::Pass);
+        assert_eq!(verdicts[3..], [Verdict::Pass, Verdict::Pass, Verdict::Pass]);
+        assert_eq!(lines, "");
+    }
+
+    #[test]
+    fn each_notch_is_one_line_and_the_release_is_not_a_click() {
+        let (verdicts, lines) = play(&[
+            (Down, 1100.0, 600.0),
+            (Wheel(120), 1100.0, 600.0),
+            (Wheel(-240), 1100.0, 600.0), // 빨리 굴리면 두 칸이 한 번에 온다
+            (Move, 1200.0, 600.0),
+            (Up, 1200.0, 600.0),
+        ]);
+        assert!(verdicts.iter().all(|verdict| *verdict == Verdict::Swallow));
+        assert_eq!(lines, "wheel up\nwheel down\nwheel down\n");
+    }
+
+    #[test]
+    fn small_wheel_steps_add_up_to_a_notch() {
+        let press = |amounts: &[i32]| {
+            let wheel = amounts.iter().map(|&amount| (Wheel(amount), 1100.0, 600.0));
+            let events: Vec<_> = [(Down, 1100.0, 600.0)].into_iter().chain(wheel).chain([(Up, 1100.0, 600.0)]).collect();
+            let (verdicts, lines) = play(&events);
+            assert_eq!(verdicts.last(), Some(&Verdict::Swallow)); // 한 칸이 안 되어도 굴린 것이다
+            lines
+        };
+        assert_eq!(press(&[40, 40]), "");
+        assert_eq!(press(&[40, 40, 40]), "wheel up\n");
+        assert_eq!(press(&[-50, -50, -50, -50, -50]), "wheel down\nwheel down\n");
+        assert_eq!(press(&[80, -120]), "wheel down\n");
+    }
+
+    #[test]
+    fn small_wheel_steps_do_not_carry_over_to_the_next_press() {
+        let press = [(Down, 1100.0, 600.0), (Wheel(80), 1100.0, 600.0), (Up, 1100.0, 600.0)];
+        assert_eq!(play(&[press, press].concat()).1, "");
+    }
+
+    #[test]
+    fn rolling_the_wheel_drops_the_stroke_being_drawn() {
+        let (verdicts, lines) = play(&[
+            (Down, 1100.0, 600.0),
+            (Move, 1140.0, 600.0),
+            (Wheel(-120), 1140.0, 600.0),
+            (Move, 1200.0, 600.0),
+            (Up, 1200.0, 600.0),
+        ]);
+        assert!(verdicts.iter().all(|verdict| *verdict == Verdict::Swallow));
+        assert_eq!(lines, "size 800 600\ndown 100 100\nmove 140 100\ncancel\nwheel down\n");
     }
 
     #[test]

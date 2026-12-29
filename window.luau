@@ -87,6 +87,10 @@ with_helper(function(path: string)
 				finish(cx)
 			elseif line == "cancel" then
 				tern.ui.unmount("trail")
+			elseif line == "wheel up" then
+				cx:command("previous_tab")
+			elseif line == "wheel down" then
+				cx:command("next_tab")
 			else
 				local kind, x, y = string.match(line, "^(%a+) (%-?%d+) (%-?%d+)$")
 				if kind == "size" then
