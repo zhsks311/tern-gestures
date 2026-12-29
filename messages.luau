@@ -2,6 +2,7 @@
 -- 내가 보낸 메시지 사이를 오가는 명령 두 개를 등록한다.
 -- 플러그인 함수에는 화면의 위치와 스크롤이 없다. 그 둘만 Tern의 창 명령(tern ctl)으로 읽고 움직인다.
 
+local ctl = require("./ctl")
 local t = tern.i18n.t
 
 local GAP_PX = 38 -- 멈췄을 때 메시지 위로 남길 여백. 앞 답변의 끝이 보인다
@@ -16,21 +17,6 @@ type Place = { pane: number, id: string, y: number }
 
 local place: Place? = nil -- 마지막으로 옮겨 간 메시지와 그때의 위치. 위치가 같으면 아직 거기 있는 것이다
 local busy_until = 0
-
--- 창 명령은 데몬의 소켓을 알아야 전해진다. 플러그인이 띄운 프로세스에는 이 값이 비어 있어 직접 넣는다.
-local daemon_socket = tern.getenv("TERN_DAEMON_SOCKET")
-	or if tern.runtime.os == "windows"
-		then `\\\\.\\pipe\\tern-{tern.getenv("USERNAME")}`
-		else string.gsub(tern.plugin.data, "/[^/]+/[^/]+$", "/daemon.sock") -- 설정 폴더. 소켓 경로는 104자를 넘을 수 없어 `..`를 쓰지 않는다
-
-local function ctl(words: { string }, done: (reply: any?, cx: WindowCx) -> ())
-	local argv = { "tern", "ctl" }
-	table.move(words, 1, #words, 3, argv)
-	tern.process.run(argv, { env = { TERN_PANE_SOCKET = daemon_socket }, timeout_ms = 2000 }, function(result: ProcessResult, cx: WindowCx?)
-		local ok, reply = pcall(tern.json.decode, result.stdout)
-		done(if ok and reply.ok then reply else nil, assert(cx))
-	end)
-end
 
 local function read_layout(id: string, done: (layout: Layout?, cx: WindowCx) -> ())
 	ctl({ "dump", `{PANE} .tv-grid, {PANE} .tv-bar, {PANE} .sf-main, {PANE} .sf-dock, {PANE} [data-id='{id}']` }, function(reply, cx)
