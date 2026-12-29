@@ -13,11 +13,13 @@ local MIN_STROKE_PX = 16
 local BEND_SPACING_PX = 12
 
 local viewBox = ""
+local width, height = 0, 0 -- 긋기 시작할 때의 창 크기
 local curve = ""
 local color = ""
 local bendX, bendY = 0, 0
 local strokes = ""
 local label = ""
+local continuations: { settings.Continuation } = {}
 local anchorX, anchorY = 0, 0
 local with_pane: settings.WithPane -- 긋기 시작한 자리의 칸. 옆 칸까지 그어도 바뀌지 않는다
 
@@ -33,14 +35,18 @@ local function direction(dx: number, dy: number): string?
 	return if dy > 0 then "D" else "U"
 end
 
+local function model(trail: string)
+	return { viewBox = viewBox, color = color, trail = trail, label = label, continuations = continuations }
+end
+
 local function begin(x: number, y: number, cx: WindowCx)
-	with_pane = find_pane(cx, x, y)
-	curve, strokes, label = `M{x} {y}`, "", ""
+	with_pane = find_pane(cx, { x = x, y = y, width = width, height = height }, settings.has_message())
+	curve, strokes, label, continuations = `M{x} {y}`, "", "", {}
 	bendX, bendY = x, y
 	anchorX, anchorY = x, y
 	color = settings.color()
 	settings.begin_stroke()
-	tern.ui.mount("trail", { slot = "overlay.panel", model = { viewBox = viewBox, color = color, trail = curve, label = label } })
+	tern.ui.mount("trail", { slot = "overlay.panel", model = model(curve) })
 end
 
 local function extend(x: number, y: number, cx: WindowCx)
@@ -55,9 +61,10 @@ local function extend(x: number, y: number, cx: WindowCx)
 		if dir and string.sub(strokes, -1) ~= dir then
 			strokes ..= dir
 			label = settings.arrows(strokes) .. "  " .. settings.hint(cx, strokes)
+			continuations = settings.continuations(cx, strokes)
 		end
 	end
-	tern.ui.update("trail", { viewBox = viewBox, color = color, trail = `{curve}Q{bendX} {bendY} {x} {y}`, label = label })
+	tern.ui.update("trail", model(`{curve}Q{bendX} {bendY} {x} {y}`))
 end
 
 local function finish(cx: WindowCx)
@@ -98,6 +105,7 @@ with_helper(function(path: string)
 				local kind, x, y = string.match(line, "^(%a+) (%-?%d+) (%-?%d+)$")
 				if kind == "size" then
 					viewBox = `0 0 {x} {y}`
+					width, height = tonumber(x) :: number, tonumber(y) :: number
 				elseif kind == "down" then
 					begin(tonumber(x) :: number, tonumber(y) :: number, cx)
 				elseif kind == "move" then
