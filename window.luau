@@ -13,6 +13,7 @@ local MIN_STROKE_PX = 16
 local BEND_SPACING_PX = 12
 
 local viewBox = ""
+local width, height = 0, 0 -- 긋기 시작할 때의 창 크기
 local curve = ""
 local color = ""
 local bendX, bendY = 0, 0
@@ -39,7 +40,7 @@ local function model(trail: string)
 end
 
 local function begin(x: number, y: number, cx: WindowCx)
-	with_pane = find_pane(cx, x, y)
+	with_pane = find_pane(cx, { x = x, y = y, width = width, height = height }, settings.has_message())
 	curve, strokes, label, continuations = `M{x} {y}`, "", "", {}
 	bendX, bendY = x, y
 	anchorX, anchorY = x, y
@@ -100,6 +101,7 @@ with_helper(function(path: string)
 				local kind, x, y = string.match(line, "^(%a+) (%-?%d+) (%-?%d+)$")
 				if kind == "size" then
 					viewBox = `0 0 {x} {y}`
+					width, height = tonumber(x) :: number, tonumber(y) :: number
 				elseif kind == "down" then
 					begin(tonumber(x) :: number, tonumber(y) :: number, cx)
 				elseif kind == "move" then

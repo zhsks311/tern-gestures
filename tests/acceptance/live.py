@@ -180,12 +180,18 @@ def hidden_process(command, env, cwd):
 
 
 class FakeModel(ThreadingHTTPServer):
-    """받은 문장을 prompts에 모으고 늘 짧게 답한다. 진짜 모델에는 접속하지 않는다."""
+    """받은 요청을 모으고 늘 짧게 답한다. 진짜 모델에는 접속하지 않는다."""
 
     def __init__(self):
-        self.prompts = []
-        self.first_prompts = []  # prompts마다 그 대화의 첫 질문. 어느 omp가 보냈는지 가린다
+        self.requests = []  # 요청마다 그 대화의 질문 전부. 첫 질문으로 어느 omp가 보냈는지 가린다
+        self.may_answer = threading.Event()  # 지우면 답을 미뤄 omp가 계속 일하게 한다
+        self.may_answer.set()
         super().__init__(("127.0.0.1", 0), FakeModelHandler)
+        self.name = f"Demo model {self.server_port}"  # 사용자의 omp에는 없는 이름
+
+    @property
+    def prompts(self):
+        return [texts[-1] for texts in self.requests]
 
 
 class FakeModelHandler(BaseHTTPRequestHandler):
@@ -193,8 +199,8 @@ class FakeModelHandler(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         contents = [message["content"] for message in request["messages"] if message["role"] == "user"]
         texts = [content if isinstance(content, str) else "".join(part.get("text", "") for part in content) for content in contents]
-        self.server.first_prompts.append(texts[0])
-        self.server.prompts.append(texts[-1])
+        self.server.requests.append(texts)
+        self.server.may_answer.wait()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -207,22 +213,23 @@ class FakeModelHandler(BaseHTTPRequestHandler):
         pass
 
 
-def write_omp_settings(model_port):
+def write_omp_settings(model_port, model_name):
     agent = HOME / "agent"
-    agent.mkdir(parents=True)
+    agent.mkdir(parents=True, exist_ok=True)
     # 업데이트를 끄지 않으면 시험용 omp가 진짜 omp를 업데이트할 수 있다
     (agent / "config.yml").write_text(
         'setupVersion: 3\nmemory:\n  backend: "off"\nstartup:\n  checkUpdate: false\nupdate:\n  auto: false\n', "utf-8"
     )
     (agent / "models.yml").write_text(
         f"providers:\n  scripted:\n    baseUrl: http://127.0.0.1:{model_port}/v1\n    auth: none\n    api: openai-completions\n"
-        "    models:\n      - id: m\n        name: Demo model\n",
+        f"    models:\n      - id: m\n        name: {model_name}\n",
         "utf-8",
     )
     # Tern은 셸에 환경 변수를 새로 만들어 준다. 여기서 폴더를 정하지 않으면 omp가 사용자의 설정과 계정을 쓴다.
+    # 작업 폴더도 여기서 정한다. 새 칸이 어느 폴더에서 열려도 시험 폴더에서만 돈다.
     sessions = HOME / "sessions"
     (HOME / "omp.cmd").write_text(
-        f'@set "PI_CODING_AGENT_DIR={agent}"\n'
+        f'@cd /d "{HOME / "work"}" || exit /b 1\n@set "PI_CODING_AGENT_DIR={agent}"\n'
         f'@omp.exe --session-dir "{sessions}" --resume "{sessions}\\%1.jsonl" --model scripted/m'
         " --no-tools --no-extensions --no-skills --no-rules --no-context-files --no-title --no-lsp\n",
         "utf-8",
@@ -290,6 +297,10 @@ class Tern:
     def draw(self, start, strokes, step=60, release="up"):
         """start에서 누른 채 strokes(예: "DR")의 방향으로 step px씩 긋고 놓는다. release가 "cancel"이면 그만두고, None이면 누르고 있는다."""
         time.sleep(0.5)  # 사람이 이어 긋는 간격. 플러그인은 앞의 메시지 이동이 끝나기 전에 그은 ↑와 ↓를 무시한다
+        self.feed(*self.stroke(start, strokes, step), *([release] if release else []))
+
+    def stroke(self, start, strokes, step=60):
+        """start에서 누른 채 긋는 동안 보조 프로그램이 보내는 줄. 창 크기는 시험이 정한 처음 크기다."""
         x, y = start
         lines = [f"size {self.size[0]} {self.size[1]}", f"down {x} {y}"]
         for stroke in strokes:
@@ -297,7 +308,7 @@ class Tern:
             for _ in range(0, step, 20):
                 x, y = x + 20 * dx, y + 20 * dy
                 lines.append(f"move {x} {y}")
-        self.feed(*lines, *([release] if release else []))
+        return lines
 
     def feed(self, *lines):
         """보조 프로그램이 보낸 것처럼 플러그인에 줄을 보낸다."""
@@ -308,10 +319,11 @@ class Tern:
         """지금 칸의 셸에서 질문 count개짜리 omp 대화를 연다."""
         write_conversation(name, count)
         wait_until(lambda: self.state("focused")["prompt"], "셸이 뜨는 것")
-        self.ctl(f'type "..\\\\omp {name}"')
+        wrapper = str(HOME / "omp.cmd").replace("\\", "\\\\")  # PATH나 지금 폴더에 있는 다른 omp가 켜지지 않게 절대 경로로 부른다
+        self.ctl(f'type "\\"{wrapper}\\" {name}"')
         self.ctl("key Enter")
         # 가짜 모델에 연결되지 않았으면 여기서 멈춘다. 그대로 두면 시험 문장이 진짜 모델로 갈 수 있다.
-        wait_until(lambda: "Demo model" in self.text(".tn-pane.on:not(.off) .sf-dock"), "omp가 가짜 모델에 연결되는 것")
+        wait_until(lambda: self.model.name in self.text(".tn-pane.on:not(.off) .sf-dock"), "omp가 가짜 모델에 연결되는 것")
         section = self.ctl("dump .tn-stage>.tn-pane.on:not(.off)")["elements"][0]["nth"].split(">")[-1]
         conversation = Conversation(self, name, count, f".tn-stage>{section}")
         wait_until(lambda: count in conversation.questions() and conversation.is_at_bottom(), "대화의 맨 아래가 보이는 것")
@@ -337,9 +349,9 @@ class Conversation:
         return found
 
     def received(self):
-        """이 대화의 omp가 모델에 보낸 새 문장."""
-        model = self.tern.model
-        return [prompt.splitlines()[-1] for first, prompt in zip(model.first_prompts, model.prompts) if first.endswith(f"{self.name} 1")]
+        """이 대화의 omp가 모델에 보낸 새 문장. 요청마다 앞의 질문이 모두 들어 있어 마지막 요청만 본다."""
+        requests = [texts for texts in self.tern.model.requests if texts[0].endswith(f"{self.name} 1")]
+        return [text.splitlines()[-1] for text in requests[-1][self.count :]] if requests else []
 
     def current(self):
         """제스처로 옮겨 가 맨 위에 놓인 질문의 번호. 플러그인은 질문 위에 38px을 남긴다."""
@@ -375,7 +387,7 @@ def running_tern(size=(1200, 700), saved=None, **settings):
     install_plugin()
     model = FakeModel()
     threading.Thread(target=model.serve_forever, daemon=True).start()
-    write_omp_settings(model.server_port)
+    write_omp_settings(model.server_port, model.name)
     try:
         with hidden_process([TERN, "--control", PORT, HOME / "work"], env, HOME / "work"):
             tern = Tern(model, size)
@@ -384,6 +396,7 @@ def running_tern(size=(1200, 700), saved=None, **settings):
             wait_until((DATA / "feed.lines").exists, "보조 프로그램이 켜지는 것")
             yield tern
     finally:
+        model.may_answer.set()
         model.shutdown()
         model.server_close()
         wait_until(lambda: not is_running(), "시험용 Tern이 끝나는 것")
