@@ -43,7 +43,7 @@ trait Window {
     fn frame_under(&self, at: Point) -> Option<Frame>;
     /// 지금 맨 앞에 있는 창이나 앱. 바뀌었는지만 본다.
     fn front(&self) -> isize;
-    /// 오른쪽 버튼이 지금 실제로 눌려 있는가. 확인하지 못하면 false다.
+    /// 오른쪽 버튼이 지금 실제로 눌려 있는가. 조금이라도 의심스러우면 false다.
     fn is_button_held(&mut self) -> bool;
     /// 휠 신호를 받기 시작하거나 그만둔다. 처음에는 받지 않는다.
     fn listen_to_wheel(&mut self, is_on: bool);
@@ -54,7 +54,7 @@ enum Mouse {
     Down,
     Move,
     Up,
-    /// 세로로 굴린 양. 위가 양수다.
+    /// 세로로 굴린 양. 위가 양수다. 가로로 굴렸거나 관성으로 도는 중이면 0이다.
     Wheel(i32),
 }
 
@@ -80,6 +80,8 @@ struct Stroke {
     start: Point,
     last: Point,
     phase: Phase,
+    /// 누르고 있는지 의심한 적이 있다. 다시 눌린 것처럼 보여도 이 누름으로는 휠을 막지 않는다.
+    is_doubted: bool,
 }
 
 struct Gesture<W, O> {
@@ -96,7 +98,8 @@ impl<W: Window, O: Write> Gesture<W, O> {
                 self.cancel();
                 let Some(frame) = self.window.frame_under(at) else { return Verdict::Pass };
                 let start = frame.to_css(at);
-                self.set_stroke(Some(Stroke { frame, front: self.window.front(), start, last: start, phase: Phase::Pressed }));
+                let front = self.window.front();
+                self.set_stroke(Some(Stroke { frame, front, start, last: start, phase: Phase::Pressed, is_doubted: false }));
                 Verdict::Swallow
             }
             Mouse::Move => {
@@ -129,11 +132,14 @@ impl<W: Window, O: Write> Gesture<W, O> {
                 Some(Phase::Rolling(_)) => Verdict::Swallow,
             },
             Mouse::Wheel(amount) => {
-                // 놓은 신호를 놓쳤을 수 있어 기억해 둔 누름만 믿지 않는다. 확인하지 못하면 휠을 원래 앱에 넘긴다.
-                let is_held = self.is_held();
+                // 놓은 신호를 놓쳤을 수 있어 기억해 둔 누름만 믿지 않는다. 의심스러우면 휠을 원래 앱에 넘기고 누름을 푼다.
+                self.check_press();
                 let Some(stroke) = &mut self.stroke else { return Verdict::Pass };
-                if !is_held {
+                if stroke.is_doubted {
                     self.cancel();
+                    return Verdict::Pass;
+                }
+                if amount == 0 {
                     return Verdict::Pass;
                 }
                 let gathered = match stroke.phase {
@@ -155,28 +161,27 @@ impl<W: Window, O: Write> Gesture<W, O> {
         }
     }
 
-    /// 창 위에서 누른 오른쪽 버튼이 아직 눌려 있다고 확인되는가. 휠을 막거나 휠 신호를 받는 것은 이때뿐이다.
-    fn is_held(&mut self) -> bool {
-        self.stroke.as_ref().is_some_and(|stroke| stroke.front == self.window.front()) && self.window.is_button_held()
-    }
-
-    /// 놓은 신호를 놓쳤는지 TICK마다 살핀다. 긋는 중에 잠금 화면이나 권한 확인 창이 뜨면 그 신호가 오지 않는다.
+    /// 놓은 신호를 놓쳤는지 TICK마다, 그리고 휠을 막기 직전에 살핀다. 긋는 중에 잠금 화면이나 권한 확인 창이 뜨면 그 신호가 오지 않는다.
     fn check_press(&mut self) {
-        let Some(stroke) = &self.stroke else { return };
+        let is_held = self.window.is_button_held();
+        let Some(stroke) = &mut self.stroke else { return };
         if stroke.front != self.window.front() {
             self.cancel(); // 그대로 두면 다른 앱의 오른쪽 클릭을 삼킨다
         } else {
             // 놓은 신호가 아직 오는 중일 수 있어 제스처는 그대로 두고 휠만 놓는다
-            let is_held = self.is_held();
-            self.window.listen_to_wheel(is_held);
+            stroke.is_doubted |= !is_held;
+            self.window.listen_to_wheel(!stroke.is_doubted);
         }
     }
 
-    /// 운영체제가 휠 신호를 끊었다. 아직 누르고 있을 때만 다시 받는다.
-    #[cfg_attr(windows, allow(dead_code))] // 휠만 따로 끊는 것은 맥뿐이다
-    fn on_wheel_cut_off(&mut self) {
-        let is_held = self.is_held();
-        self.window.listen_to_wheel(is_held);
+    /// 맥의 휠 탭이 받은 것. None이면 맥이 탭을 끊은 것이고, 그때도 아직 누르고 있을 때만 다시 받는다.
+    #[cfg(any(target_os = "macos", test))]
+    fn on_wheel_tap(&mut self, scroll: Option<Scroll>) -> Verdict {
+        let Some(scroll) = scroll else {
+            self.check_press();
+            return Verdict::Swallow; // 넘길 휠이 없다
+        };
+        self.on_mouse(Mouse::Wheel(scroll.amount()), (0.0, 0.0)) // 휠은 자리를 보지 않는다
     }
 
     fn cancel(&mut self) {
@@ -187,10 +192,44 @@ impl<W: Window, O: Write> Gesture<W, O> {
 
     /// 누름은 여기서만 바꾼다. 휠을 받는 것도 함께 바뀐다.
     fn set_stroke(&mut self, stroke: Option<Stroke>) -> Option<Stroke> {
-        let last = mem::replace(&mut self.stroke, stroke);
-        let is_held = self.is_held();
+        let is_held = stroke.is_some() && self.window.is_button_held();
         self.window.listen_to_wheel(is_held);
-        last
+        mem::replace(&mut self.stroke, stroke)
+    }
+}
+
+/// 맥의 스크롤 신호에서 읽은 값.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct Scroll {
+    /// 칸이 있는 휠이 굴린 줄. 빨리 굴릴수록 커지고 천천히 굴리면 1보다 작다.
+    lines: f64,
+    /// 트랙패드와 매직 마우스가 굴린 px.
+    px: i64,
+    is_continuous: bool,
+    /// 손을 뗀 뒤 관성으로 도는 중이다.
+    is_momentum: bool,
+    /// "자연스러운 스크롤"을 켜서 맥이 방향을 뒤집어 보냈다.
+    is_inverted: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Scroll {
+    /// 손이 세로로 굴린 양.
+    fn amount(&self) -> i32 {
+        /// 트랙패드와 매직 마우스는 칸 없이 px로 굴린다. 이만큼(세 줄)을 한 칸으로 친다.
+        // ponytail: 어림값이다. 진짜 기기로 굴려 보고 탭이 너무 빨리 넘어가면 키운다.
+        const PX_PER_NOTCH: i64 = 30;
+        let amount = if self.is_momentum {
+            0
+        } else if self.is_continuous {
+            (self.px * NOTCH as i64 / PX_PER_NOTCH) as i32
+        } else if self.lines == 0.0 {
+            0
+        } else {
+            NOTCH * self.lines.signum() as i32 // 한 칸에 신호가 하나 와서 방향만 쓴다
+        };
+        if self.is_inverted { -amount } else { amount }
     }
 }
 
@@ -237,8 +276,8 @@ mod os {
     use super::*;
     use std::ptr::{null, null_mut};
     use std::time::Instant;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::HiDpi::*;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, mouse_event};
@@ -247,30 +286,58 @@ mod os {
 
     const RETURN_CLICK: u32 = WM_APP;
     const RETURNED: usize = 0x7E3A; // 훅은 우리가 넣은 입력도 다시 받는다. 돌려보낸 클릭을 이 값으로 알아본다
-    /// 이보다 오래 멈췄으면 그사이 쌓인 버튼 신호가 넘쳐 사라졌을 수 있다. 평소에는 TICK마다 읽는다.
+    /// 보조 프로그램이 이보다 오래 멈췄으면 그사이 쌓인 버튼 신호가 넘쳐 사라졌을 수 있다. 평소에는 TICK마다 읽는다.
     const STALL: Duration = Duration::from_millis(300);
+
+    /// 진짜 마우스를 읽는 곳. 시험은 여기만 바꿔 끼우고 나머지는 실제 코드를 그대로 지난다.
+    pub struct Device {
+        /// 쌓인 원시 입력을 꺼내 앞에서부터 채우고 개수를 준다. 실패하면 u32::MAX다.
+        pub read: fn(&mut [RAWINPUT]) -> u32,
+        pub pointer: fn() -> Point,
+        pub is_swapped: fn() -> bool,
+        pub is_connected: fn(HANDLE) -> bool,
+    }
+
+    impl Default for Device {
+        fn default() -> Self {
+            Device {
+                read: |inputs| {
+                    let mut size = size_of_val(inputs) as u32;
+                    unsafe { GetRawInputBuffer(inputs.as_mut_ptr(), &mut size, size_of::<RAWINPUTHEADER>() as u32) }
+                },
+                pointer: || {
+                    let mut at = POINT::default();
+                    unsafe { GetCursorPos(&mut at) };
+                    (at.x.into(), at.y.into())
+                },
+                is_swapped: || unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0,
+                // 장치를 뽑았다는 알림(RIDEV_DEVNOTIFY)은 GetRawInputBuffer가 버튼과 함께 꺼내 버려서 쓰지 못한다. 직접 묻는다.
+                is_connected: |device| unsafe { GetRawInputDeviceInfoW(device, RIDI_DEVICEINFO, null_mut(), &mut 0) } != u32::MAX,
+            }
+        }
+    }
 
     #[derive(Default)]
     pub struct Tern {
         handle: HWND,
         hook: HHOOK,
         raw_target: HWND,
-        is_button_held: bool,
+        pub device: Device,
+        /// 오른쪽 버튼을 누르고 있는 마우스. 의심스러우면 비우고, 다시 누를 때까지 채우지 않는다.
+        held_by: Option<HANDLE>,
         pub read_at: Option<Instant>,
-        /// 지난번 살핀 뒤로 훅이 불렸는가.
-        was_hooked: bool,
         /// 훅이 마지막으로 본 자리.
         hooked_at: Point,
         /// 지난번 살핀 포인터 자리.
-        pub cursor: Point,
+        cursor: Point,
     }
 
     impl Tern {
         /// 훅이 막은 누름은 윈도우의 버튼 상태(GetAsyncKeyState)에 남지 않는다. 훅이 막거나 놓쳐도 들어오는 원시 입력으로 실제 버튼을 안다.
         /// 훅을 건 동안만 받는다.
-        fn listen_to_button(&mut self, is_on: bool) {
+        pub fn listen_to_button(&mut self, is_on: bool) {
             const MOUSE: (u16, u16) = (1, 2); // HID 용도 번호. 키보드는 받지 않는다
-            self.is_button_held = false; // 받지 않는 동안 바뀌었을 수 있다
+            self.held_by = None; // 받지 않는 동안 바뀌었을 수 있다
             unsafe {
                 if self.raw_target.is_null() {
                     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
@@ -283,34 +350,61 @@ mod os {
             }
         }
 
+        /// 훅이 신호를 받을 때마다 부른다. 새 자리를 적기 전에 살펴야, 훅이 모르게 움직였다가 돌아온 포인터를 놓치지 않는다.
         fn on_hooked(&mut self, at: Point) {
-            self.was_hooked = true;
+            self.look();
             self.hooked_at = at;
         }
 
-        /// 훅이 모르는 새 포인터가 움직였으면 놓은 신호도 놓쳤을 수 있다. 관리자 권한으로 띄운 창 위에서는 신호가 오지 않는다.
-        pub fn check_cursor(&mut self, cursor: Point) {
-            let was_hooked = mem::take(&mut self.was_hooked);
-            let has_moved = mem::replace(&mut self.cursor, cursor) != cursor;
-            // 포인터는 훅이 끝난 뒤에 움직인다. 그 사이에 살폈으면 다음번에 훅이 본 자리로 와 있다.
-            if has_moved && !was_hooked && cursor != self.hooked_at {
-                self.is_button_held = false;
-            }
-        }
-
-        /// 원시 입력은 왼손잡이용으로 버튼을 바꿔 두어도 바꾸기 전 버튼으로 온다.
-        pub fn on_raw_buttons(&mut self, changed: u32, is_swapped: bool) {
-            let (down, up) = if is_swapped {
+        /// 실제 버튼과 포인터를 읽고, 의심스러우면 누르고 있지 않은 것으로 친다.
+        /// 훅 안에서 불러도 다른 메시지를 처리하지 않는다. 누르지 않는 동안에도 읽어야 원시 입력이 쌓이지 않는다.
+        fn look(&mut self) {
+            let was_stalled = self.read_at.replace(Instant::now()).is_some_and(|read_at| read_at.elapsed() > STALL);
+            // 원시 입력은 왼손잡이용으로 버튼을 바꿔 두어도 바꾸기 전 버튼으로 온다
+            let (down, up) = if (self.device.is_swapped)() {
                 (RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP)
             } else {
                 (RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP)
             };
-            if changed & up != 0 {
-                self.is_button_held = false;
-            } else if changed & down != 0 {
-                self.is_button_held = true;
+            let mut inputs = [RAWINPUT::default(); 64];
+            let is_read = loop {
+                let count = (self.device.read)(&mut inputs);
+                if count == 0 || count == u32::MAX {
+                    break count == 0;
+                }
+                for input in &inputs[..count as usize] {
+                    let changed = u32::from(unsafe { input.data.mouse.Anonymous.Anonymous.usButtonFlags });
+                    if changed & up != 0 {
+                        self.held_by = None;
+                    } else if changed & down != 0 {
+                        self.held_by = Some(input.header.hDevice);
+                    }
+                }
+            };
+            // 훅이 모르는 새 포인터가 움직였으면 놓은 신호도 놓쳤을 수 있다. 관리자 권한으로 띄운 창 위에서는 신호가 오지 않는다.
+            // 포인터는 훅이 끝난 뒤에 움직이므로, 훅이 본 자리에 있거나 아직 지난번 자리에 있어야 한다.
+            let cursor = (self.device.pointer)();
+            let is_explained = cursor == self.cursor || cursor == self.hooked_at || cursor == on_screen(self.hooked_at);
+            self.cursor = cursor;
+            if was_stalled || !is_read || !is_explained {
+                self.held_by = None;
             }
         }
+
+        /// 누르고 있던 마우스가 뽑혔다. 놓은 신호는 오지 않는다.
+        fn is_unplugged(&self) -> bool {
+            // 프로그램이 넣은 입력에는 장치가 없다
+            self.held_by.is_some_and(|device| !device.is_null() && !(self.device.is_connected)(device))
+        }
+    }
+
+    /// 화면 끝에서 더 밀면 훅은 화면 밖의 자리를 받고, 포인터는 가장 가까운 화면의 끝에 멈춘다.
+    pub fn on_screen(at: Point) -> Point {
+        let at = POINT { x: at.0 as i32, y: at.1 as i32 };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe { GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut info) };
+        let RECT { left, top, right, bottom } = info.rcMonitor;
+        (at.x.min(right - 1).max(left).into(), at.y.min(bottom - 1).max(top).into())
     }
 
     impl Window for Tern {
@@ -338,23 +432,9 @@ mod os {
             unsafe { GetForegroundWindow() as isize }
         }
 
-        /// 쌓인 원시 입력을 모두 읽고 답한다. 훅 안에서 불러도 다른 메시지를 처리하지 않는다.
         fn is_button_held(&mut self) -> bool {
-            let was_stalled = self.read_at.replace(Instant::now()).is_some_and(|read_at| read_at.elapsed() > STALL);
-            let is_swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
-            let mut inputs = [RAWINPUT::default(); 64];
-            let is_read = loop {
-                let mut size = size_of_val(&inputs) as u32;
-                let count = unsafe { GetRawInputBuffer(inputs.as_mut_ptr(), &mut size, size_of::<RAWINPUTHEADER>() as u32) };
-                if count == 0 || count == u32::MAX {
-                    break count == 0;
-                }
-                for input in &inputs[..count as usize] {
-                    self.on_raw_buttons(unsafe { input.data.mouse.Anonymous.Anonymous.usButtonFlags }.into(), is_swapped);
-                }
-            };
-            self.is_button_held &= is_read && !was_stalled;
-            self.is_button_held
+            self.look();
+            self.held_by.is_some() && !self.is_unplugged()
         }
 
         // 마우스 훅은 신호를 골라 받지 못한다. 누르지 않은 휠은 on_mouse가 바로 넘긴다.
@@ -366,7 +446,7 @@ mod os {
         unsafe {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // 모니터마다 배율이 달라도 실제 픽셀 좌표를 받는다
             SetTimer(null_mut(), 0, TICK.as_millis() as u32, None);
-            // 원시 입력(WM_INPUT)은 is_button_held가 모아서 읽으므로 꺼내지 않는다
+            // 원시 입력(WM_INPUT)은 look이 모아서 읽으므로 꺼내지 않는다
             while GetMessageW(&mut message, null_mut(), WM_INPUT + 1, WM_APP) > 0 {
                 match message.message {
                     WM_TIMER => with_gesture(follow_window),
@@ -405,11 +485,10 @@ mod os {
     }
 
     pub fn check(gesture: &mut Live) {
-        let mut cursor = POINT::default();
-        unsafe { GetCursorPos(&mut cursor) };
-        gesture.window.is_button_held(); // 누르지 않는 동안에도 읽어야 원시 입력이 쌓이지 않는다
-        gesture.window.check_cursor((cursor.x.into(), cursor.y.into()));
         gesture.check_press();
+        if gesture.window.is_unplugged() {
+            gesture.cancel();
+        }
     }
 
     fn find_window() -> HWND {
@@ -434,6 +513,7 @@ mod os {
                 WM_MOUSEMOVE => Some(Mouse::Move),
                 WM_RBUTTONUP => Some(Mouse::Up),
                 WM_MOUSEWHEEL => Some(Mouse::Wheel(((mouseData >> 16) as i16).into())), // 굴린 양은 위쪽 16비트에 있다
+                WM_MOUSEHWHEEL => Some(Mouse::Wheel(0)),
                 _ => None,
             }
         {
@@ -474,10 +554,6 @@ mod os {
         // 창 번호를 알려 주는 공개 함수가 없다
         fn _AXUIElementGetWindow(window: &AXUIElement, number: &mut u32) -> AXError;
     }
-
-    /// 트랙패드와 매직 마우스는 칸 없이 px로 굴린다. 이만큼(세 줄)을 한 칸으로 친다.
-    // ponytail: 어림값이다. 진짜 기기로 굴려 보고 탭이 너무 빨리 넘어가면 키운다.
-    const PX_PER_NOTCH: i64 = 30;
 
     // 탭이 켜져 있으면 모든 앱의 신호가 여기를 거쳐 늦어진다. 휠은 따로 받아 누르고 있는 동안만 켠다.
     const BUTTON_EVENTS: CGEventMask =
@@ -599,40 +675,24 @@ mod os {
         }
     }
 
-    /// 손으로 굴린 세로 휠의 양. 가로로 굴렸거나 손을 뗀 뒤 관성으로 도는 중이면 0이다.
-    fn wheel_amount(event: &CGEvent) -> i32 {
+    pub fn read_scroll(event: &CGEvent) -> Scroll {
         let read = |field| CGEvent::integer_value_field(Some(event), field);
-        if read(CGEventField::ScrollWheelEventMomentumPhase) != 0 {
-            return 0;
+        Scroll {
+            lines: CGEvent::double_value_field(Some(event), CGEventField::ScrollWheelEventFixedPtDeltaAxis1),
+            px: read(CGEventField::ScrollWheelEventPointDeltaAxis1),
+            is_continuous: read(CGEventField::ScrollWheelEventIsContinuous) != 0,
+            is_momentum: read(CGEventField::ScrollWheelEventMomentumPhase) != 0,
+            is_inverted: autoreleasepool(|_| NSEvent::eventWithCGEvent(event).is_some_and(|event| event.isDirectionInvertedFromDevice())),
         }
-        let amount = if read(CGEventField::ScrollWheelEventIsContinuous) != 0 {
-            (read(CGEventField::ScrollWheelEventPointDeltaAxis1) * NOTCH as i64 / PX_PER_NOTCH) as i32
-        } else {
-            // 칸이 있는 휠은 한 칸에 신호가 하나 온다. 값은 빨리 굴릴수록 커지고 천천히 굴리면 1보다 작아서 방향만 쓴다.
-            let lines = CGEvent::double_value_field(Some(event), CGEventField::ScrollWheelEventFixedPtDeltaAxis1);
-            if lines == 0.0 { 0 } else { NOTCH * lines.signum() as i32 }
-        };
-        // "자연스러운 스크롤"을 켜면 맥이 방향을 뒤집어 보낸다. 손이 굴린 방향으로 되돌린다.
-        let is_inverted = autoreleasepool(|_| NSEvent::eventWithCGEvent(event).is_some_and(|event| event.isDirectionInvertedFromDevice()));
-        if is_inverted { -amount } else { amount }
     }
 
-    unsafe extern "C-unwind" fn on_wheel(_proxy: CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, _info: *mut c_void) -> *mut CGEvent {
-        with_gesture(|gesture| {
-            if kind != CGEventType::ScrollWheel {
-                gesture.on_wheel_cut_off();
-                return null_mut();
-            }
-            let signal = unsafe { event.as_ref() };
-            let at = CGEvent::location(Some(signal));
-            match wheel_amount(signal) {
-                0 => event.as_ptr(),
-                amount => match gesture.on_mouse(Mouse::Wheel(amount), (at.x, at.y)) {
-                    Verdict::Swallow => null_mut(),
-                    Verdict::Pass | Verdict::ReturnClick => event.as_ptr(),
-                },
-            }
-        })
+    // 판단은 모두 on_wheel_tap이 한다. 맥이 탭을 끊었다는 알림에는 스크롤이 없다.
+    pub unsafe extern "C-unwind" fn on_wheel(_proxy: CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, _info: *mut c_void) -> *mut CGEvent {
+        let scroll = (kind == CGEventType::ScrollWheel).then(|| read_scroll(unsafe { event.as_ref() }));
+        match with_gesture(|gesture| gesture.on_wheel_tap(scroll)) {
+            Verdict::Swallow => null_mut(),
+            Verdict::Pass | Verdict::ReturnClick => event.as_ptr(),
+        }
     }
 
     unsafe extern "C-unwind" fn on_button(proxy: CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, _info: *mut c_void) -> *mut CGEvent {
@@ -820,7 +880,7 @@ mod tests {
         send(&mut gesture, Up, (10.0, 10.0));
         gesture.on_mouse(Down, (1100.0, 600.0)); // 실제로 눌린 것을 확인하지 못했다
         gesture.on_mouse(Up, (1100.0, 600.0));
-        gesture.on_wheel_cut_off();
+        gesture.on_wheel_tap(None);
         assert!(gesture.window.wheel_tap.is_none());
         send(&mut gesture, Down, (1100.0, 600.0));
         assert!(gesture.window.hears_wheel());
@@ -836,29 +896,80 @@ mod tests {
         assert!(gesture.window.hears_wheel());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn turning_the_wheel_off_does_not_make_a_mac_tap() {
-        let mut window = os::Tern::default();
-        window.listen_to_wheel(false);
-        assert!(window.wheel_tap.is_none());
+    fn a_wheel_cut_off_by_the_system_comes_back_only_while_the_button_is_held() {
+        let cut_off = |gesture: &mut Gesture<FakeWindow, Vec<u8>>| {
+            gesture.window.wheel_tap.as_ref().unwrap().set(false);
+            gesture.on_wheel_tap(None);
+            gesture.window.hears_wheel()
+        };
+        let mut released = rolling();
+        assert!(cut_off(&mut released));
+        released.window.is_button_held = false; // 놓은 신호는 놓쳤다
+        assert!(!cut_off(&mut released));
+
+        let mut covered = rolling();
+        covered.window.front = 2;
+        assert!(!cut_off(&mut covered));
+        covered.window.front = 1; // 0.1초마다 하는 확인 전에 돌아왔다
+        assert!(!cut_off(&mut covered));
+        assert!(covered.stroke.is_none());
     }
 
     #[test]
-    fn a_wheel_cut_off_by_the_system_comes_back_only_while_the_button_is_held() {
-        let mut gesture = gesture();
+    fn a_press_doubted_once_never_blocks_the_wheel_again() {
+        let mut gesture = rolling();
+        gesture.window.is_button_held = false;
+        gesture.check_press();
+        gesture.window.is_button_held = true; // 다시 누른 신호도 놓쳤다
+        gesture.check_press();
+        assert!(!gesture.window.hears_wheel());
+        assert_eq!(gesture.on_mouse(Wheel(120), (1100.0, 600.0)), Verdict::Pass);
+        assert!(gesture.stroke.is_none());
         send(&mut gesture, Down, (1100.0, 600.0));
-        let cut_off = |gesture: &mut Gesture<FakeWindow, Vec<u8>>| {
-            gesture.window.wheel_tap.as_ref().unwrap().set(false);
-            gesture.on_wheel_cut_off();
-            gesture.window.hears_wheel()
-        };
-        assert!(cut_off(&mut gesture));
-        gesture.window.is_button_held = false; // 놓은 신호는 놓쳤다
-        assert!(!cut_off(&mut gesture));
-        gesture.window.is_button_held = true;
-        gesture.window.front = 2;
-        assert!(!cut_off(&mut gesture));
+        assert_eq!(gesture.on_mouse(Wheel(120), (1100.0, 600.0)), Verdict::Swallow);
+    }
+
+    /// 가로로 굴린 칸 휠, 가로로 민 트랙패드, 관성으로 도는 스크롤.
+    fn sideways_scrolls() -> [Scroll; 3] {
+        [
+            Scroll::default(),
+            Scroll { is_continuous: true, ..Default::default() },
+            Scroll { px: 90, is_continuous: true, is_momentum: true, ..Default::default() },
+        ]
+    }
+
+    #[test]
+    fn any_scroll_after_a_missed_release_turns_the_wheel_off() {
+        for scroll in sideways_scrolls() {
+            let mut gesture = rolling();
+            gesture.window.is_button_held = false;
+            assert_eq!(gesture.on_wheel_tap(Some(scroll)), Verdict::Pass);
+            assert!(!gesture.window.hears_wheel());
+            assert!(gesture.stroke.is_none());
+        }
+    }
+
+    #[test]
+    fn a_sideways_scroll_does_not_end_the_press() {
+        for scroll in sideways_scrolls() {
+            let mut gesture = gesture();
+            send(&mut gesture, Down, (1100.0, 600.0));
+            assert_eq!(gesture.on_wheel_tap(Some(scroll)), Verdict::Pass);
+            assert!(gesture.window.hears_wheel());
+            assert_eq!(send(&mut gesture, Up, (1100.0, 600.0)), Verdict::ReturnClick);
+        }
+    }
+
+    #[test]
+    fn a_mac_scroll_is_counted_the_way_the_hand_moved() {
+        let mut gesture = rolling();
+        let notch = |lines| Scroll { lines, ..Default::default() };
+        let slide = |px| Scroll { px, is_continuous: true, ..Default::default() };
+        for scroll in [notch(0.1), notch(-7.0), slide(20), slide(10), Scroll { is_inverted: true, ..notch(1.0) }] {
+            assert_eq!(gesture.on_wheel_tap(Some(scroll)), Verdict::Swallow);
+        }
+        assert_eq!(String::from_utf8(gesture.out).unwrap(), "wheel up\nwheel down\nwheel up\nwheel down\n");
     }
 
     /// 창 위에서 누르고 조금 굴린 뒤, 놓은 신호를 놓치기 직전.
@@ -913,51 +1024,187 @@ mod tests {
         assert_eq!(String::from_utf8(gesture.out).unwrap(), "size 800 600\ndown 100 100\nmove 140 100\nup\n");
     }
 
+    // 맥에서만 돈다. 아무도 오른쪽 버튼을 누르고 있지 않아야 한다.
+    #[cfg(target_os = "macos")]
+    mod mac_tap {
+        use super::*;
+        use objc2_core_graphics::*;
+        use std::ptr::{NonNull, null_mut};
+
+        fn scroll(units: CGScrollEventUnit, vertical: i32, horizontal: i32) -> objc2_core_foundation::CFRetained<CGEvent> {
+            CGEvent::new_scroll_wheel_event2(None, units, 2, vertical, horizontal, 0).unwrap()
+        }
+
+        #[test]
+        fn an_untouched_button_is_not_held() {
+            assert!(!os::Tern::default().is_button_held());
+        }
+
+        #[test]
+        fn turning_the_wheel_off_does_not_make_a_tap() {
+            let mut window = os::Tern::default();
+            window.listen_to_wheel(false);
+            assert!(window.wheel_tap.is_none());
+        }
+
+        #[test]
+        fn a_scroll_is_read_from_the_real_event() {
+            assert!(os::read_scroll(&scroll(CGScrollEventUnit::Line, 1, 0)).lines > 0.0);
+            let slide = os::read_scroll(&scroll(CGScrollEventUnit::Pixel, -30, 0));
+            assert!(slide.is_continuous && !slide.is_momentum && slide.px == -30);
+            assert_eq!(os::read_scroll(&scroll(CGScrollEventUnit::Line, 0, 1)).amount(), 0);
+        }
+
+        #[test]
+        fn the_callback_lets_go_when_the_real_button_is_up() {
+            let event = scroll(CGScrollEventUnit::Line, 1, 0);
+            for (kind, is_released) in [(CGEventType::ScrollWheel, true), (CGEventType::TapDisabledByTimeout, false)] {
+                let frame = gesture().window.frame_under((1100.0, 600.0)).unwrap();
+                let window = os::Tern::default();
+                let (front, at) = (window.front(), (0.0, 0.0));
+                let stroke = Stroke { frame, front, start: at, last: at, phase: Phase::Pressed, is_doubted: false };
+                GESTURE.set(Some(Gesture { window, out: io::stdout(), step: 16.0, stroke: Some(stroke) }));
+                let passed = unsafe { os::on_wheel(null_mut(), kind, NonNull::from(&*event), null_mut()) };
+                assert_eq!(!passed.is_null(), is_released);
+                with_gesture(|gesture| {
+                    assert_eq!(gesture.stroke.is_none(), is_released);
+                    assert!(gesture.window.wheel_tap.is_none());
+                });
+            }
+        }
+    }
+
     #[cfg(windows)]
     mod windows_hook {
         use super::*;
+        use std::ptr::{null_mut, without_provenance_mut};
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::UI::Input::*;
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-        fn hook(message: u32, amount: i16) -> isize {
-            hook_at(message, amount, 0)
+        /// 화면 밖이라 창이 없는 자리. 아직 창을 찾지 못한 보조 프로그램(null)은 여기를 맡은 창으로 여긴다.
+        const NOWHERE: (i32, i32) = (-99999, -99999);
+        const MOUSE: usize = 7;
+
+        thread_local! {
+            static INPUTS: RefCell<Vec<RAWINPUT>> = const { RefCell::new(vec![]) };
+            static IS_READ_BROKEN: Cell<bool> = const { Cell::new(false) };
+            static POINTER: Cell<(i32, i32)> = const { Cell::new(NOWHERE) };
+            static IS_SWAPPED: Cell<bool> = const { Cell::new(false) };
+            static IS_CONNECTED: Cell<bool> = const { Cell::new(true) };
         }
 
-        fn hook_at(message: u32, amount: i16, x: i32) -> isize {
+        fn fake_mouse() -> os::Device {
+            os::Device {
+                read: |inputs| {
+                    if IS_READ_BROKEN.get() {
+                        return u32::MAX;
+                    }
+                    INPUTS.with_borrow_mut(|waiting| {
+                        let count = waiting.len().min(inputs.len());
+                        inputs[..count].copy_from_slice(&waiting[..count]);
+                        waiting.drain(..count);
+                        count as u32
+                    })
+                },
+                pointer: || (POINTER.get().0.into(), POINTER.get().1.into()),
+                is_swapped: || IS_SWAPPED.get(),
+                is_connected: |device| device as usize == MOUSE && IS_CONNECTED.get(),
+            }
+        }
+
+        /// 윈도우가 쌓아 두는 원시 입력 하나.
+        fn raw_from(device: usize, buttons: u32) {
+            let mut input = RAWINPUT::default();
+            input.header.hDevice = without_provenance_mut(device);
+            input.data.mouse.Anonymous.Anonymous.usButtonFlags = buttons as u16;
+            INPUTS.with_borrow_mut(|waiting| waiting.push(input));
+        }
+
+        fn raw(buttons: u32) {
+            raw_from(MOUSE, buttons);
+        }
+
+        fn hook_at(message: u32, amount: i16, (x, y): (i32, i32)) -> isize {
             let mut info = MSLLHOOKSTRUCT { mouseData: (amount as u16 as u32) << 16, ..Default::default() };
-            info.pt.x = x;
+            (info.pt.x, info.pt.y) = (x, y);
             unsafe { os::on_mouse(0, message as usize, &raw const info as isize) }
         }
 
-        /// 진짜 창 없이 창 위에서 누른 것으로 둔다. 실제 버튼은 원시 입력으로만 바뀐다.
-        fn press(raw: u32) {
-            let frame = gesture().window.frame_under((1100.0, 600.0)).unwrap();
+        /// 포인터가 있는 자리에서 온 신호.
+        fn hook(message: u32, amount: i16) -> isize {
+            hook_at(message, amount, POINTER.get())
+        }
+
+        /// 훅이 본 대로 포인터가 움직인다.
+        fn slide(to: (i32, i32)) {
+            assert_eq!(hook_at(WM_MOUSEMOVE, 0, to), 0);
+            POINTER.set(to);
+        }
+
+        fn tick() {
+            with_gesture(os::check);
+        }
+
+        fn start() {
             let mut window = os::Tern::default();
-            window.on_raw_buttons(raw, false);
-            let stroke = Stroke { frame, front: window.front(), start: (0.0, 0.0), last: (0.0, 0.0), phase: Phase::Pressed };
-            GESTURE.set(Some(Gesture { window, out: io::stdout(), step: 16.0, stroke: Some(stroke) }));
+            window.device = fake_mouse();
+            GESTURE.set(Some(Gesture { window, out: io::stdout(), step: 16.0, stroke: None }));
+            INPUTS.take();
+            POINTER.set(NOWHERE);
+            tick();
+        }
+
+        /// 창 위에서 눌렀다.
+        fn press(buttons: u32) {
+            start();
+            raw(buttons);
+            assert_eq!(hook(WM_RBUTTONDOWN, 0), 1);
+        }
+
+        fn is_pressed() -> bool {
+            with_gesture(|gesture| gesture.stroke.is_some())
         }
 
         fn assert_wheel_is_left_alone() {
             assert_eq!(hook(WM_MOUSEWHEEL, -40), 0);
-            assert!(with_gesture(|gesture| gesture.stroke.is_none()));
+            assert!(!is_pressed());
         }
 
         #[test]
         fn it_blocks_the_wheel_only_while_the_button_is_held() {
-            GESTURE.set(Some(Gesture { window: os::Tern::default(), out: io::stdout(), step: 16.0, stroke: None }));
+            start();
             assert_eq!(hook(WM_MOUSEWHEEL, 120), 0);
             press(RI_MOUSE_RIGHT_BUTTON_DOWN);
             assert_eq!(hook(WM_MOUSEHWHEEL, 40), 0); // 가로 휠
             assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
+            raw(RI_MOUSE_RIGHT_BUTTON_UP);
             assert_eq!(hook(WM_RBUTTONUP, 0), 1);
             assert_eq!(hook(WM_MOUSEWHEEL, 120), 0);
+        }
+
+        #[test]
+        fn it_asks_windows_for_the_mouse_and_nothing_else() {
+            let registered = || {
+                let mut devices = [RAWINPUTDEVICE::default(); 8];
+                let mut room = devices.len() as u32;
+                let count = unsafe { GetRegisteredRawInputDevices(devices.as_mut_ptr(), &mut room, size_of::<RAWINPUTDEVICE>() as u32) };
+                devices[..count as usize].iter().map(|device| (device.usUsagePage, device.usUsage)).collect::<Vec<_>>()
+            };
+            let mut window = os::Tern::default();
+            window.listen_to_button(true);
+            assert_eq!(registered(), [(1, 2)]);
+            assert_ne!((os::Device::default().read)(&mut [RAWINPUT::default(); 64]), u32::MAX);
+            window.listen_to_button(false);
+            assert_eq!(registered(), []);
         }
 
         #[test]
         fn it_leaves_the_wheel_alone_when_only_the_release_was_missed() {
             press(RI_MOUSE_RIGHT_BUTTON_DOWN);
             assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
-            with_gesture(|gesture| gesture.window.on_raw_buttons(RI_MOUSE_RIGHT_BUTTON_UP, false));
+            (0..200).for_each(|_| raw(0)); // 놓기 전까지 움직인 만큼 쌓였다
+            raw(RI_MOUSE_RIGHT_BUTTON_UP);
             assert_wheel_is_left_alone();
         }
 
@@ -970,50 +1217,124 @@ mod tests {
         }
 
         #[test]
+        fn it_leaves_the_wheel_alone_when_the_buttons_cannot_be_read() {
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
+            IS_READ_BROKEN.set(true);
+            slide((7, 7));
+            IS_READ_BROKEN.set(false);
+            assert_wheel_is_left_alone();
+        }
+
+        #[test]
+        fn a_sideways_wheel_after_a_missed_release_ends_the_press() {
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            raw(RI_MOUSE_RIGHT_BUTTON_UP);
+            assert_eq!(hook(WM_MOUSEHWHEEL, 40), 0);
+            assert!(!is_pressed());
+        }
+
+        #[test]
+        fn unplugging_the_held_mouse_ends_the_press() {
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            IS_CONNECTED.set(false);
+            assert_wheel_is_left_alone(); // 다른 마우스로 바로 굴렸다
+
+            IS_CONNECTED.set(true);
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            tick();
+            assert!(is_pressed());
+            IS_CONNECTED.set(false);
+            tick();
+            assert!(!is_pressed());
+        }
+
+        #[test]
+        fn input_made_by_a_program_has_nothing_to_unplug() {
+            start();
+            raw_from(0, RI_MOUSE_RIGHT_BUTTON_DOWN);
+            hook(WM_RBUTTONDOWN, 0);
+            tick();
+            assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
+        }
+
+        #[test]
+        fn windows_knows_which_devices_are_connected() {
+            let is_connected = os::Device::default().is_connected;
+            let size = size_of::<RAWINPUTDEVICELIST>() as u32;
+            let mut devices = [RAWINPUTDEVICELIST::default(); 256];
+            let mut room = devices.len() as u32;
+            let count = unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut room, size) };
+            assert!(devices[..count as usize].iter().all(|device| is_connected(device.hDevice)));
+            let nothing: HANDLE = without_provenance_mut(MOUSE);
+            assert!(!is_connected(nothing) && !is_connected(null_mut()));
+        }
+
+        #[test]
         fn it_leaves_the_wheel_alone_after_a_stall() {
             press(RI_MOUSE_RIGHT_BUTTON_DOWN);
             with_gesture(|gesture| gesture.window.read_at = std::time::Instant::now().checked_sub(Duration::from_secs(1)));
             assert_wheel_is_left_alone();
         }
 
-        #[test]
-        fn it_leaves_the_wheel_alone_after_the_pointer_moved_unseen() {
-            const NOWHERE: i32 = -99999; // 진짜 포인터가 있을 수 없는 자리
+        /// 훅이 본 (7, 7)에서 관리자 창으로 넘어가, 훅이 모르는 (50, 50)에서 놓았다.
+        fn release_unseen() {
             press(RI_MOUSE_RIGHT_BUTTON_DOWN);
-            hook_at(WM_MOUSEMOVE, 0, NOWHERE);
-            with_gesture(|gesture| {
-                os::check(gesture);
-                gesture.window.cursor = (NOWHERE.into(), 0.0);
-                os::check(gesture);
-            });
+            slide((7, 7));
+            assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
+            POINTER.set((50, 50));
+        }
+
+        #[test]
+        fn a_pointer_that_moved_unseen_is_never_forgotten() {
+            release_unseen();
+            assert_wheel_is_left_alone(); // 휠이 첫 신호다
+
+            release_unseen();
+            slide((7, 7)); // 확인하기 전에 돌아왔다
+            tick();
+            assert_wheel_is_left_alone();
+
+            release_unseen();
+            (0..30).for_each(|_| tick()); // 세워 두었다가 돌아왔다
+            slide((7, 7));
+            tick();
             assert_wheel_is_left_alone();
         }
 
         #[test]
         fn it_blocks_the_wheel_after_the_pointer_moved_as_the_hook_saw() {
             press(RI_MOUSE_RIGHT_BUTTON_DOWN);
-            let check = |x| with_gesture(|gesture| gesture.window.check_cursor((x, 0.0)));
-            hook_at(WM_MOUSEMOVE, 0, 7);
-            check(0.0); // 포인터가 아직 옮겨 가지 않았다
-            check(7.0);
-            hook_at(WM_MOUSEMOVE, 0, -20); // 화면 끝에서 더 밀면 훅은 화면 밖의 자리를 받는다
-            check(3.0);
-            check(3.0);
+            slide((7, 7));
+            tick();
+            hook_at(WM_MOUSEMOVE, 0, (9, 9));
+            tick(); // 포인터가 아직 옮겨 가지 않았다
+            POINTER.set((9, 9));
+            tick();
             assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
-            check(9.0);
-            check(12.0);
-            assert_wheel_is_left_alone();
+        }
+
+        #[test]
+        fn pushing_past_the_edge_of_the_screen_is_not_a_missed_move() {
+            let (x, y) = os::on_screen((NOWHERE.0.into(), NOWHERE.1.into()));
+            let corner = (x as i32, y as i32);
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            slide((corner.0 + 5, corner.1 + 5));
+            hook_at(WM_MOUSEMOVE, 0, (corner.0 - 20, corner.1 - 3));
+            POINTER.set(corner);
+            tick();
+            assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
         }
 
         #[test]
         fn swapped_buttons_are_read_from_the_left_one() {
-            let mut window = os::Tern::default();
-            window.on_raw_buttons(RI_MOUSE_RIGHT_BUTTON_DOWN, true);
-            assert!(!window.is_button_held());
-            window.on_raw_buttons(RI_MOUSE_LEFT_BUTTON_DOWN, true);
-            assert!(window.is_button_held());
-            window.on_raw_buttons(RI_MOUSE_LEFT_BUTTON_UP, true);
-            assert!(!window.is_button_held());
+            IS_SWAPPED.set(true);
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            assert_wheel_is_left_alone();
+            press(RI_MOUSE_LEFT_BUTTON_DOWN);
+            assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
+            raw(RI_MOUSE_LEFT_BUTTON_UP);
+            assert_wheel_is_left_alone();
         }
     }
 
