@@ -61,7 +61,9 @@ class SavedBy013(unittest.TestCase):
     def hint(self, strokes):
         """놓기 전에 보이는 안내. 확인한 뒤 취소한다."""
         self.tern.draw(START, strokes, release=None)
-        label = wait_until(lambda: self.tern.text(".plugin-mount .label"), "안내가 뜨는 것")
+        # 안내는 방향이 늘 때마다 다시 그려진다. 그은 방향이 모두 담길 때까지 기다린다
+        arrows = strokes.translate(str.maketrans("LRUD", "←→↑↓")) + " "
+        label = wait_until(lambda: (text := self.tern.text(".plugin-mount .label")).startswith(arrows) and text, f"{arrows}안내가 뜨는 것")
         self.tern.feed("cancel")
         wait_until(lambda: not self.tern.elements(".plugin-mount .label"), "안내가 사라지는 것")
         return label
