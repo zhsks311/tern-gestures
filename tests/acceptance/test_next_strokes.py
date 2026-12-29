@@ -18,8 +18,9 @@ class HintTest(unittest.TestCase):
 
     def next(self):
         """이어서 그을 방향과 동작. 보이는 순서대로다."""
-        cells = self.tern.text(".plugin-mount .next>div").splitlines()
-        return list(zip(cells[::2], cells[1::2], strict=True))
+        cells = self.tern.text(".plugin-mount .next>div>div").splitlines()  # 방향이 모두 나온 뒤 동작이 나온다
+        half = len(cells) // 2
+        return list(zip(cells[:half], cells[half:], strict=True))
 
     def cancel(self):
         self.tern.feed("cancel")
@@ -103,16 +104,25 @@ class LongSentences(HintTest):
     MANY = ["DL", "DR", "DU", "DLD", "DLR", "DLU", "DRD", "DRL", "DRU", "DUD", "DUL", "DUR", "DLDL", "DLDR", "DLDU", "DRDR"]
 
     def expect_inside(self, width, height):
-        for part in (".label", ".next", ".next>div"):
-            boxes = self.tern.elements(f".plugin-mount {part}")
-            self.assertTrue(boxes, part)
-            for x, y, w, h in boxes[:4]:  # 자리가 모자라면 뒤의 줄부터 가려진다
-                self.assertGreaterEqual(min(x, y), 0, part)
-                self.assertLessEqual(x + w, width, part)
-                self.assertLessEqual(y + h, height, part)
         above, label = (self.tern.elements(f".plugin-mount {part}")[0] for part in (".next", ".label"))
-        self.assertGreaterEqual(above[1], 0)
+        for x, y, w, h in (above, label):
+            self.assertGreaterEqual(min(x, y), 0)
+            self.assertLessEqual(x + w, width)
+            self.assertLessEqual(y + h, height)
         self.assertLessEqual(above[1] + above[3], label[1])  # 지금 동작을 가리지 않는다
+        self.assertEqual(self.shown_rows(".strokes"), self.shown_rows(".actions"))
+
+    def shown_rows(self, column):
+        """보이는 줄의 위쪽 자리. 자리가 모자라면 뒤의 줄은 열의 오른쪽 바깥으로 넘어가 가려진다. 반만 보이는 줄은 없다."""
+        left, top, width, height = self.tern.elements(f".plugin-mount .next>{column}")[0]
+        rows = self.tern.elements(f".plugin-mount .next>{column}>div")
+        shown = [row for row in rows if row[0] < left + width - 1]
+        self.assertEqual(rows[: len(shown)], shown)
+        self.assertGreaterEqual(len(shown), 4)
+        for _, y, _, h in shown:
+            self.assertGreaterEqual(y, top - 0.1)
+            self.assertLessEqual(y + h, top + height + 0.1)
+        return [round(row[1]) for row in shown]
 
     def test_stays_inside_the_window(self):
         self.start(saved={"gestures": {strokes: {"message": LONG} for strokes in ["D", *self.MANY]}})

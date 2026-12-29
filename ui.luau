@@ -29,9 +29,11 @@ local function draw_hint(ui: PaneUI, model: Model)
 	add(ui, "hint", "", "hint", "")
 	if #model.continuations > 0 then
 		add(ui, "next", "hint", "next", "")
+		add(ui, "strokes", "next", "strokes", "")
+		add(ui, "actions", "next", "actions", "")
 		for index, item in model.continuations do
-			add(ui, `strokes-{index}`, "next", "strokes", item.strokes)
-			add(ui, `action-{index}`, "next", "action", item.action)
+			add(ui, `strokes-{index}`, "strokes", "", item.strokes)
+			add(ui, `action-{index}`, "actions", "", item.action)
 		end
 	end
 	add(ui, "label", "hint", "label", model.label)
