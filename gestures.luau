@@ -6,11 +6,11 @@
 return {
 	L = "previous_tab",
 	R = "next_tab",
-	U = "scroll_top",
-	D = "scroll_bottom",
+	U = "plugin.gestures.previous_message",
+	D = "plugin.gestures.next_message",
 	DR = "close_tab",
 	RU = "new_tab",
 	LU = "reopen_closed_tab",
-	UDU = "plugin.gestures.previous_message",
-	DUD = "plugin.gestures.next_message",
+	UDU = "scroll_top",
+	DUD = "scroll_bottom",
 } :: { [string]: string }
