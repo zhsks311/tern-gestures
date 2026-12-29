@@ -184,14 +184,17 @@ class FakeModel(ThreadingHTTPServer):
 
     def __init__(self):
         self.prompts = []
+        self.first_prompts = []  # prompts마다 그 대화의 첫 질문. 어느 omp가 보냈는지 가린다
         super().__init__(("127.0.0.1", 0), FakeModelHandler)
 
 
 class FakeModelHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        content = [message for message in request["messages"] if message["role"] == "user"][-1]["content"]
-        self.server.prompts.append(content if isinstance(content, str) else "".join(part.get("text", "") for part in content))
+        contents = [message["content"] for message in request["messages"] if message["role"] == "user"]
+        texts = [content if isinstance(content, str) else "".join(part.get("text", "") for part in content) for content in contents]
+        self.server.first_prompts.append(texts[0])
+        self.server.prompts.append(texts[-1])
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -332,6 +335,11 @@ class Conversation:
             if match:
                 found[int(match[1])] = node["rect"][1] - self.tern.elements(f"{self.pane} .tv-grid")[0][1]
         return found
+
+    def received(self):
+        """이 대화의 omp가 모델에 보낸 새 문장."""
+        model = self.tern.model
+        return [prompt.splitlines()[-1] for first, prompt in zip(model.first_prompts, model.prompts) if first.endswith(f"{self.name} 1")]
 
     def current(self):
         """제스처로 옮겨 가 맨 위에 놓인 질문의 번호. 플러그인은 질문 위에 38px을 남긴다."""
