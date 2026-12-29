@@ -10,6 +10,7 @@ local t = tern.i18n.t
 
 type Action = string | { message: string } -- 실행할 명령의 이름, 또는 omp에 보낼 문장
 export type WithPane = (cx: WindowCx, must_know: boolean, act: panes.Act) -> ()
+export type Continuation = { strokes: string, action: string } -- 더 그을 방향의 화살표와, 그러면 실행할 동작
 
 local ARROWS = { L = "←", R = "→", U = "↑", D = "↓" }
 local THEME_COLOR = "currentColor"
@@ -214,6 +215,23 @@ local function all_strokes(): { string }
 		return if #a == #b then a < b else #a < #b
 	end)
 	return sorted
+end
+
+--- 지금까지 그은 방향에 이어서 그으면 되는 제스처. 짧은 것부터 준다.
+function settings.continuations(cx: WindowCx, strokes: string): { Continuation }
+	local found: { Continuation } = {}
+	if is_new_stroke then
+		return found
+	end
+	for _, longer in all_strokes() do
+		if #longer > #strokes and string.sub(longer, 1, #strokes) == strokes then
+			local action = label_of(cx, action_for(longer))
+			if action then
+				table.insert(found, { strokes = settings.arrows(string.sub(longer, #strokes + 1)), action = action })
+			end
+		end
+	end
+	return found
 end
 
 tern.command({

@@ -34,7 +34,6 @@ class HintTest(unittest.TestCase):
 
 
 class DefaultGestures(HintTest):
-    @unittest.expectedFailure
     def test_every_continuation_is_shown(self):
         self.start()
         self.expect("D", "↓ Jump to my next message", ("→", "Close tab"), ("↑↓", "Scroll to bottom"))
@@ -49,7 +48,6 @@ class DefaultGestures(HintTest):
         self.expect("DUD", "↓↑↓ Scroll to bottom")
         self.expect("DRU", "↓→↑ no action")
 
-    @unittest.expectedFailure
     def test_follows_the_stroke(self):
         """누른 채 더 그으면 바뀐다. 이어질 것이 있든 없든 지금 동작은 같은 자리에 보인다."""
         self.start()
@@ -63,7 +61,6 @@ class DefaultGestures(HintTest):
         self.assertEqual((y, height), (after[1], after[3]))
         self.assertAlmostEqual(x + width / 2, after[0] + after[2] / 2, delta=1)
 
-    @unittest.expectedFailure
     def test_korean(self):
         self.start(language="ko")
         self.expect("D", "↓ 내가 보낸 다음 메시지로 이동", ("→", "탭 닫기"), ("↑↓", "맨 아래로 스크롤"))
@@ -78,7 +75,6 @@ class DefaultGestures(HintTest):
 
 
 class ChangedGestures(HintTest):
-    @unittest.expectedFailure
     def test_changed_and_turned_off(self):
         self.start(
             saved={
@@ -118,7 +114,6 @@ class LongSentences(HintTest):
         self.assertGreaterEqual(above[1], 0)
         self.assertLessEqual(above[1] + above[3], label[1])  # 지금 동작을 가리지 않는다
 
-    @unittest.expectedFailure
     def test_stays_inside_the_window(self):
         self.start(saved={"gestures": {strokes: {"message": LONG} for strokes in ["D", *self.MANY]}})
         for width, height, font in [(1200, 700, 13), (1200, 700, 20), (640, 400, 13), (640, 400, 20)]:
