@@ -29,7 +29,7 @@ class DefaultGestures(unittest.TestCase):
             self.expect_tabs(count, active)
 
     def test_two_quick_strokes(self):
-        self.tern.run("new_tab", "new_tab")
+        self.tern.run("new_tab", "new_tab", "split_right")  # 나눈 탭에서는 칸을 찾은 뒤에 실행한다
         self.expect_tabs(3, 3)
         stroke = ("size 1200 700", "down 600 300", "move 560 300", "up")
         self.tern.feed(*stroke, *stroke)  # 앞 동작이 끝나기 전에 다음 획이 시작된다

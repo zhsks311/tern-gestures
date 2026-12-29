@@ -61,7 +61,7 @@ local function find(cx: WindowCx, x: number, y: number, done: Act)
 	local focused = cx.session:focused()
 	local tab = focused and cx.session:tab_of(focused)
 	local layout = tab and cx.session:layout(tab)
-	if not layout then
+	if not layout or (layout.root.pane and #layout.floats == 0) then -- 칸이 하나뿐이면 옮길 곳이 없다. 묻느라 동작이 늦어지지 않게 한다
 		return done(nil, cx)
 	end
 	ctl({ "dump", ".tn-stage, .tn-stage>.tn-pane:not(.pip):not(.off)" }, function(reply, dumpCx)
@@ -98,7 +98,7 @@ local function find(cx: WindowCx, x: number, y: number, done: Act)
 end
 
 --- (x, y)에 있는 칸을 찾기 시작한다. 창 명령이 0.1초쯤 걸리므로 긋기 시작할 때 부른다.
---- 돌려준 함수에 할 일을 넘기면 찾은 뒤에 한 번 부른다. 칸이 아닌 곳이거나 알 수 없으면 nil을 준다.
+--- 돌려준 함수에 할 일을 넘기면 찾은 뒤에 한 번 부른다. 칸이 아닌 곳이거나, 칸이 하나뿐이거나, 알 수 없으면 nil을 준다.
 return function(cx: WindowCx, x: number, y: number): (cx: WindowCx, act: Act) -> ()
 	local is_done = false
 	local found: number? = nil
