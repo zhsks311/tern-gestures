@@ -147,8 +147,9 @@ local function identify(layout: TabLayout, picked: any, reply: any, cx: WindowCx
 	if not classes or has(classes, "glimpse") then -- glimpse는 탭 위에 잠깐 띄운 편집기다
 		return done(nil, cx, true)
 	end
-	if has(classes, "on") then
-		return done(cx.session:focused(), cx, false)
+	local focused = cx.session:focused()
+	if has(classes, "on") and focused == layout.focus then -- 그사이 입력 위치가 옮겨졌으면 그려진 자리로 찾는다
+		return done(focused, cx, false)
 	end
 	if has(classes, "summoned") then -- 다른 탭에서 불려 나온 칸이 여럿 겹쳤을 때 뒤의 것
 		return done(nil, cx, false)
@@ -296,7 +297,6 @@ end
 --- 칸이 하나뿐이면 입력 위치를 옮길 곳이 없다. 명령은 묻지 않고 바로 nil을 주어 동작이 늦어지지 않게 한다.
 return function(cx: WindowCx, place: Place, may_send: boolean): (cx: WindowCx, is_message: boolean, act: Act) -> ()
 	local layout = current_layout(cx)
-	local before = tern.json.encode(layout)
 	local is_alone = not layout or (layout.root.pane ~= nil and #layout.floats == 0)
 	local found: { [boolean]: { pane: number?, is_outside: boolean } } = {} -- is_message마다 찾은 칸
 	local waiting: { [boolean]: Act } = {}
@@ -340,7 +340,7 @@ return function(cx: WindowCx, place: Place, may_send: boolean): (cx: WindowCx, i
 			first = replies
 			if not is_alone then
 				identify(layout, replies.pick, replies.dump, nowCx, function(pane, doneCx, is_outside)
-					if tern.json.encode(current_layout(doneCx)) ~= before then -- 찾는 사이 탭이나 칸이 바뀌었다
+					if arrangement(current_layout(doneCx)) ~= arrangement(layout) then -- 찾는 사이 탭이나 칸이 바뀌었다
 						pane, is_outside = nil, false
 					end
 					finish(false)(pane, doneCx, is_outside)

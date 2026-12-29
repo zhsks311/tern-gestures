@@ -293,7 +293,7 @@ class HeldTern(SendTest):
     def change_plugin(self, plugin):
         pass
 
-    def draw_until(self, *steps, start=LEFT, release="up"):
+    def draw_until(self, *steps, start=LEFT, strokes="DL", release="up"):
         """start에서 긋고, 플러그인이 steps에 모두 닿아 붙잡힐 때까지 기다린다."""
         folder = live.DATA / "hold"
         folder.mkdir(exist_ok=True)
@@ -301,7 +301,7 @@ class HeldTern(SendTest):
             (folder / f"{step}.held").unlink(missing_ok=True)
             (folder / step).touch()
         (folder / "round").write_text(str(time.monotonic_ns()))
-        self.tern.draw(start, "DL", release=release)
+        self.tern.draw(start, strokes, release=release)
         for step in steps:
             wait_until((folder / f"{step}.held").exists, f"{step}에서 붙잡히는 것", seconds=8)
 
@@ -356,6 +356,29 @@ class SlowTern(HeldTern):
                     self.focus(self.right)
                 self.move_on("dump-2-ask")
             self.assertEqual(self.left, self.tern.focused())
+
+    def test_command_runs_under_the_stroke_when_focus_moves(self):
+        """명령은 찾는 동안 입력 위치만 옮겨졌으면 그은 칸에서 실행한다. 그은 칸에 처음부터 입력 위치가 있었어도 같다."""
+        self.focus(self.right)
+        shell = self.open("split_down")
+        for target, start, before, after in (
+            (self.left, LEFT, shell, self.right),
+            (self.right, (900, 200), self.right, self.left),
+        ):
+            for step in ("pick-1-ask", "pick-1-answer"):
+                with self.subTest(target=self.chats[target].name, step=step):
+                    for pane, chat in self.chats.items():
+                        self.focus(pane)
+                        self.tern.run("scroll_bottom")
+                        wait_until(chat.is_at_bottom, "대화의 맨 아래로 가는 것")
+                    self.focus(before)
+                    self.draw_until(step, start=start, strokes="UDU")
+                    self.focus(after)
+                    self.move_on(step)
+                    wait_until(lambda: any(chat.is_at_top() for chat in self.chats.values()), "대화 하나가 맨 위로 가는 것", seconds=8)
+                    time.sleep(0.5)
+                    self.assertEqual([target], [pane for pane, chat in self.chats.items() if chat.is_at_top()])
+                    self.assertEqual(target, self.tern.focused())
 
     def test_panes_swap_places(self):
         with self.expect(reason=UNKNOWN):
@@ -521,6 +544,51 @@ class SlowTern(HeldTern):
             self.move_on("state-3-ask", until="state-3-answer")
             swap("tr", "br")
             self.move_on("state-3-answer")
+
+
+class FloatsDrawnAtOnePlace(SendTest):
+    """떠 있는 칸 둘이 한 자리에 그려진 것으로 읽혀, 둘 다 같은 칸 번호와 맞는다."""
+
+    CTL = """--!strict
+local real = require("./real_ctl")
+return function(words: { string }, done: (reply: any?, cx: WindowCx) -> ())
+	real(words, function(reply, cx)
+		if reply and words[1] == "dump" and tern.fs.exists(`{tern.plugin.data}/one-place`) then
+			local rect = nil
+			for _, element in reply.elements do
+				if string.find(element.path, ">section[^>]*%.pip[^>]*$") then
+					rect = rect or element.rect
+					element.rect = rect
+				end
+			end
+		end
+		done(reply, cx)
+	end)
+end
+"""
+
+    def test_nothing_is_sent(self):
+        def replace_ctl(plugin):
+            (plugin / "ctl.luau").rename(plugin / "real_ctl.luau")
+            (plugin / "ctl.luau").write_text(self.CTL, "utf-8")
+
+        self.start(replace_ctl)
+        base = self.open_omp("base")
+        floats = []
+        for name in ("one", "two"):
+            self.focus(base)
+            self.open("split_right")
+            floats.append(self.open_omp(name))
+            self.tern.ctl("pip float br")
+        self.focus(base)
+        time.sleep(1)
+        x, y, width, height = self.tern.elements(".tn-stage>.tn-pane.pip")[0]
+        place = round(x + width / 2), round(y + height / 2)
+        self.expect_sent(floats[0], place)
+        self.focus(base)
+        time.sleep(1)
+        (live.DATA / "one-place").touch()
+        self.expect_not_sent(place, UNKNOWN)
 
 
 class SwappedBeforeTheFirstLook(HeldTern):
