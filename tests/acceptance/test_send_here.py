@@ -74,17 +74,14 @@ class TwoConversations(SendTest):
         self.open("split_right")
         self.right = self.open_omp("right")
 
-    @unittest.expectedFailure
     def test_goes_to_the_conversation_under_the_stroke(self):
         self.expect_sent(self.left, LEFT)
         self.expect_sent(self.right, RIGHT)
         self.expect_sent(self.right, RIGHT)
 
-    @unittest.expectedFailure
     def test_stroke_that_crosses_into_the_next_pane(self):
         self.expect_sent(self.left, (560, 350), "UR", step=100)
 
-    @unittest.expectedFailure
     def test_larger_interface_font(self):
         self.tern.ctl("font 20")
         self.expect_sent(self.left, (580, 600))
@@ -95,11 +92,9 @@ class TwoConversations(SendTest):
         self.assertEqual({self.left: [], self.right: []}, self.received())
         self.assertEqual(self.right, self.tern.focused())
 
-    @unittest.expectedFailure
     def test_stroke_from_the_tab_bar(self):
         self.expect_not_sent(TAB_BAR, OUTSIDE)
 
-    @unittest.expectedFailure
     def test_conversation_with_a_draft(self):
         self.focus(self.left)
         self.tern.ctl('type "unfinished"')
@@ -107,7 +102,6 @@ class TwoConversations(SendTest):
         self.expect_not_sent(LEFT, NOT_READY)
         self.assertIn("unfinished", self.tern.text(f"{self.chats[self.left].pane} .sf-dock"))
 
-    @unittest.expectedFailure
     def test_zoomed_pane(self):
         self.focus(self.left)
         self.tern.run("zoom")
@@ -124,12 +118,10 @@ class OneConversation(SendTest):
         self.start()
         self.chat = self.open_omp("chat")
 
-    @unittest.expectedFailure
     def test_only_strokes_on_the_conversation_are_sent(self):
         self.expect_sent(self.chat, LEFT)
         self.expect_not_sent(TAB_BAR, OUTSIDE)
 
-    @unittest.expectedFailure
     def test_pane_brought_up_from_another_tab(self):
         """다른 탭에서 답을 기다리는 칸을 Tern이 가운데에 띄우면, 가려진 칸이 아니라 띄운 칸에 간다."""
         self.open("new_tab")
@@ -151,7 +143,6 @@ class Layouts(SendTest):
         self.start()
         self.first = self.open_omp("first")
 
-    @unittest.expectedFailure
     def test_split_twice(self):
         # first | right
         #       | shell
@@ -163,44 +154,54 @@ class Layouts(SendTest):
         self.expect_sent(right, (900, 200))
         self.expect_not_sent((900, 600), NOT_READY)
 
-    @unittest.expectedFailure
+    def float_omp(self, name):
+        self.focus(self.first)
+        self.open("split_right")
+        pane = self.open_omp(name)
+        self.tern.ctl("pip float br")
+        return pane
+
+    def drawn(self, pane):
+        return self.tern.elements(self.chats[pane].pane)[0]
+
+    def on_top(self, x, y):
+        """(x, y)에서 맨 앞에 그려진 omp의 칸 번호."""
+        nth = self.tern.ctl(f"pick {x} {y}")["nth"].split(">")
+        return next((pane for pane, chat in self.chats.items() if chat.pane.split(">")[-1] in nth), None)
+
     def test_floating_panes(self):
-        self.open("split_right")
-        lower = self.open_omp("lower")
-        self.tern.ctl("pip float br")
-        self.focus(self.first)
-        self.open("split_right")
-        upper = self.open_omp("upper")
-        self.tern.ctl("pip float br")
-        self.focus(self.first)
-
-        def drawn(pane):
-            """떠 있는 칸이 그려진 자리."""
-            return self.tern.elements(self.chats[pane].pane)[0]
-
-        def middle(pane):
-            x, y, width, height = drawn(pane)
-            return round(x + width / 2), round(y + height / 2)
-
-        # 한 모서리에 띄운 두 칸은 겹쳐 쌓이고, 뒤의 칸은 위쪽 끝만 보인다
-        front, back = sorted((lower, upper), key=lambda pane: -drawn(pane)[1])
-        x, y, width, _ = drawn(back)
-        self.expect_not_sent((round(x + width / 2), round(y + 4)), UNKNOWN)
-        self.expect_sent(front, middle(front))
-        self.focus(self.first)
+        floats = [self.float_omp(name) for name in ("one", "two")]  # 같은 모서리에 위아래로 놓인다
+        for pane in floats:
+            self.focus(self.first)
+            time.sleep(1)
+            x, y, width, height = self.drawn(pane)
+            self.expect_sent(pane, (round(x + width / 2), round(y + height / 2)))
         self.expect_sent(self.first, LEFT)
 
-        # 포인터를 올리면 펼쳐진다. 펼친 칸의 위쪽은 다른 칸과 겹치지 않는다
-        self.tern.ctl("pip fan")
+    def test_stacked_floating_panes(self):
+        floats = [self.float_omp(name) for name in ("one", "two", "three")]  # 자리가 모자라 한곳에 겹쳐 쌓인다
+        self.focus(self.first)
         time.sleep(1)
-        x, y, width, _ = drawn(back)
-        self.expect_sent(back, (round(x + width / 2), round(y + 60)))
+        x, y, width, _ = min(map(self.drawn, floats), key=lambda rect: rect[1])
+        self.assertTrue(self.tern.elements(".tn-pane.pip-peek"))
+        self.expect_not_sent((round(x + width / 2), round(y + 4)), UNKNOWN)  # 뒤에 깔린 칸의 끝
+        reached = set()
+        for pane in floats:  # 포인터를 올리면 펼쳐진다. 펼친 칸끼리도 조금 겹친다
+            for edge in (20, -20):
+                self.focus(self.first)
+                time.sleep(1)
+                self.tern.ctl("pip fan")
+                time.sleep(1)
+                x, y, width, height = self.drawn(pane)
+                place = round(x + width / 2), round(y + (edge if edge > 0 else height + edge))
+                reached.add(self.on_top(*place))
+                self.expect_sent(self.on_top(*place), place)
+        self.assertEqual(set(floats), reached)
 
 
 class SilentTern(SendTest):
     """Tern이 창 명령에 답하지 않아 어느 칸인지 알 수 없다."""
 
-    @unittest.expectedFailure
     def test_nothing_is_sent(self):
         install = live.install_plugin
 

@@ -24,13 +24,15 @@ local function draft_in(cx: WindowCx, pane: number): string?
 	return find(dock.main)
 end
 
-return function(cx: WindowCx, message: string)
-	local pane = cx.session:focused()
+--- `pane`의 omp에 보내고, 보냈으면 true를 준다. 보내지 않았으면 이유를 알린다. `pane`과 `is_outside`는 panes.luau가 찾은 결과다.
+return function(cx: WindowCx, message: string, pane: number?, is_outside: boolean): boolean
 	if pane and draft_in(cx, pane) == "" then -- Tern은 문장을 보내면서 쓰던 글을 지운다
 		local status = cx.agents:try_ask(pane, message).status
 		if status == "accepted" or status == "queued" then
-			return
+			return true
 		end
 	end
-	cx:toast("warning", t("not_sent"), t("not_sent_why"))
+	local why = if is_outside then "not_sent_outside" elseif pane then "not_sent_why" else "not_sent_unknown"
+	cx:toast("warning", t("not_sent"), t(why))
+	return false
 end

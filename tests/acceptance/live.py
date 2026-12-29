@@ -311,8 +311,8 @@ class Tern:
         self.ctl(f'type "..\\\\omp {name}"')
         self.ctl("key Enter")
         # 가짜 모델에 연결되지 않았으면 여기서 멈춘다. 그대로 두면 시험 문장이 진짜 모델로 갈 수 있다.
-        wait_until(lambda: "Demo model" in self.text(".tn-pane.on .sf-dock"), "omp가 가짜 모델에 연결되는 것")
-        section = self.ctl("dump .tn-stage>.tn-pane.on")["elements"][0]["nth"].split(">")[-1]
+        wait_until(lambda: "Demo model" in self.text(".tn-pane.on:not(.off) .sf-dock"), "omp가 가짜 모델에 연결되는 것")
+        section = self.ctl("dump .tn-stage>.tn-pane.on:not(.off)")["elements"][0]["nth"].split(">")[-1]
         conversation = Conversation(self, name, count, f".tn-stage>{section}")
         wait_until(lambda: count in conversation.questions() and conversation.is_at_bottom(), "대화의 맨 아래가 보이는 것")
         return conversation
