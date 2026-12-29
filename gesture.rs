@@ -165,9 +165,10 @@ impl<W: Window, O: Write> Gesture<W, O> {
         let Some(stroke) = &self.stroke else { return };
         if stroke.front != self.window.front() {
             self.cancel(); // 그대로 두면 다른 앱의 오른쪽 클릭을 삼킨다
-        } else if !self.is_held() {
+        } else {
             // 놓은 신호가 아직 오는 중일 수 있어 제스처는 그대로 두고 휠만 놓는다
-            self.window.listen_to_wheel(false);
+            let is_held = self.is_held();
+            self.window.listen_to_wheel(is_held);
         }
     }
 
@@ -256,6 +257,12 @@ mod os {
         raw_target: HWND,
         is_button_held: bool,
         pub read_at: Option<Instant>,
+        /// 지난번 살핀 뒤로 훅이 불렸는가.
+        was_hooked: bool,
+        /// 훅이 마지막으로 본 자리.
+        hooked_at: Point,
+        /// 지난번 살핀 포인터 자리.
+        pub cursor: Point,
     }
 
     impl Tern {
@@ -273,6 +280,21 @@ mod os {
                 let mouse = RAWINPUTDEVICE { usUsagePage: MOUSE.0, usUsage: MOUSE.1, dwFlags: flags, hwndTarget: target };
                 let is_done = RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) != 0;
                 assert!(is_done, "RegisterRawInputDevices failed: {}", io::Error::last_os_error());
+            }
+        }
+
+        fn on_hooked(&mut self, at: Point) {
+            self.was_hooked = true;
+            self.hooked_at = at;
+        }
+
+        /// 훅이 모르는 새 포인터가 움직였으면 놓은 신호도 놓쳤을 수 있다. 관리자 권한으로 띄운 창 위에서는 신호가 오지 않는다.
+        pub fn check_cursor(&mut self, cursor: Point) {
+            let was_hooked = mem::take(&mut self.was_hooked);
+            let has_moved = mem::replace(&mut self.cursor, cursor) != cursor;
+            // 포인터는 훅이 끝난 뒤에 움직인다. 그 사이에 살폈으면 다음번에 훅이 본 자리로 와 있다.
+            if has_moved && !was_hooked && cursor != self.hooked_at {
+                self.is_button_held = false;
             }
         }
 
@@ -364,13 +386,10 @@ mod os {
             }
             return;
         }
-        gesture.window.is_button_held(); // 누르지 않는 동안에도 읽어야 원시 입력이 쌓이지 않는다
-        gesture.check_press();
-        let mut cursor = POINT::default();
-        unsafe { GetCursorPos(&mut cursor) };
+        check(gesture);
         let needed = gesture.stroke.is_some()
             || gesture.window.front() == gesture.window.handle as isize
-            || gesture.window.frame_under((cursor.x.into(), cursor.y.into())).is_some();
+            || gesture.window.frame_under(gesture.window.cursor).is_some();
         if needed == !gesture.window.hook.is_null() {
             return;
         }
@@ -383,6 +402,14 @@ mod os {
             unsafe { UnhookWindowsHookEx(*hook) };
             *hook = null_mut();
         }
+    }
+
+    pub fn check(gesture: &mut Live) {
+        let mut cursor = POINT::default();
+        unsafe { GetCursorPos(&mut cursor) };
+        gesture.window.is_button_held(); // 누르지 않는 동안에도 읽어야 원시 입력이 쌓이지 않는다
+        gesture.window.check_cursor((cursor.x.into(), cursor.y.into()));
+        gesture.check_press();
     }
 
     fn find_window() -> HWND {
@@ -410,7 +437,12 @@ mod os {
                 _ => None,
             }
         {
-            match with_gesture(|gesture| gesture.on_mouse(mouse, (pt.x.into(), pt.y.into()))) {
+            let at = (pt.x.into(), pt.y.into());
+            let verdict = with_gesture(|gesture| {
+                gesture.window.on_hooked(at);
+                gesture.on_mouse(mouse, at)
+            });
+            match verdict {
                 Verdict::Swallow if mouse != Mouse::Move => return 1, // 움직임까지 막으면 포인터가 멈춘다
                 Verdict::Swallow | Verdict::Pass => {}
                 Verdict::ReturnClick => {
@@ -794,6 +826,16 @@ mod tests {
         assert!(gesture.window.hears_wheel());
     }
 
+    #[test]
+    fn the_wheel_is_heard_once_the_press_is_confirmed() {
+        let mut gesture = gesture();
+        gesture.on_mouse(Down, (1100.0, 600.0)); // 실제 버튼 상태가 신호보다 늦게 바뀌었다
+        assert!(!gesture.window.hears_wheel());
+        gesture.window.is_button_held = true;
+        gesture.check_press();
+        assert!(gesture.window.hears_wheel());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn turning_the_wheel_off_does_not_make_a_mac_tap() {
@@ -877,7 +919,12 @@ mod tests {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
         fn hook(message: u32, amount: i16) -> isize {
-            let info = MSLLHOOKSTRUCT { mouseData: (amount as u16 as u32) << 16, ..Default::default() };
+            hook_at(message, amount, 0)
+        }
+
+        fn hook_at(message: u32, amount: i16, x: i32) -> isize {
+            let mut info = MSLLHOOKSTRUCT { mouseData: (amount as u16 as u32) << 16, ..Default::default() };
+            info.pt.x = x;
             unsafe { os::on_mouse(0, message as usize, &raw const info as isize) }
         }
 
@@ -926,6 +973,35 @@ mod tests {
         fn it_leaves_the_wheel_alone_after_a_stall() {
             press(RI_MOUSE_RIGHT_BUTTON_DOWN);
             with_gesture(|gesture| gesture.window.read_at = std::time::Instant::now().checked_sub(Duration::from_secs(1)));
+            assert_wheel_is_left_alone();
+        }
+
+        #[test]
+        fn it_leaves_the_wheel_alone_after_the_pointer_moved_unseen() {
+            const NOWHERE: i32 = -99999; // 진짜 포인터가 있을 수 없는 자리
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            hook_at(WM_MOUSEMOVE, 0, NOWHERE);
+            with_gesture(|gesture| {
+                os::check(gesture);
+                gesture.window.cursor = (NOWHERE.into(), 0.0);
+                os::check(gesture);
+            });
+            assert_wheel_is_left_alone();
+        }
+
+        #[test]
+        fn it_blocks_the_wheel_after_the_pointer_moved_as_the_hook_saw() {
+            press(RI_MOUSE_RIGHT_BUTTON_DOWN);
+            let check = |x| with_gesture(|gesture| gesture.window.check_cursor((x, 0.0)));
+            hook_at(WM_MOUSEMOVE, 0, 7);
+            check(0.0); // 포인터가 아직 옮겨 가지 않았다
+            check(7.0);
+            hook_at(WM_MOUSEMOVE, 0, -20); // 화면 끝에서 더 밀면 훅은 화면 밖의 자리를 받는다
+            check(3.0);
+            check(3.0);
+            assert_eq!(hook(WM_MOUSEWHEEL, -40), 1);
+            check(9.0);
+            check(12.0);
             assert_wheel_is_left_alone();
         }
 
