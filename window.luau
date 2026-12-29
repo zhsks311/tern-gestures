@@ -4,6 +4,7 @@
 
 local with_helper = require("./helper")
 require("./messages")
+local find_pane = require("./panes")
 local settings = require("./settings")
 require("./update")
 local t = tern.i18n.t
@@ -18,6 +19,7 @@ local bendX, bendY = 0, 0
 local strokes = ""
 local label = ""
 local anchorX, anchorY = 0, 0
+local with_pane: settings.WithPane -- 긋기 시작한 자리의 칸. 옆 칸까지 그어도 바뀌지 않는다
 
 local function direction(dx: number, dy: number): string?
 	local ax, ay = math.abs(dx), math.abs(dy)
@@ -31,7 +33,8 @@ local function direction(dx: number, dy: number): string?
 	return if dy > 0 then "D" else "U"
 end
 
-local function begin(x: number, y: number)
+local function begin(x: number, y: number, cx: WindowCx)
+	with_pane = find_pane(cx, x, y)
 	curve, strokes, label = `M{x} {y}`, "", ""
 	bendX, bendY = x, y
 	anchorX, anchorY = x, y
@@ -60,7 +63,7 @@ end
 local function finish(cx: WindowCx)
 	tern.ui.unmount("trail")
 	if not settings.take_new(cx, strokes) then
-		settings.run(cx, strokes)
+		settings.run(cx, strokes, with_pane)
 	end
 end
 
@@ -92,7 +95,7 @@ with_helper(function(path: string)
 				if kind == "size" then
 					viewBox = `0 0 {x} {y}`
 				elseif kind == "down" then
-					begin(tonumber(x) :: number, tonumber(y) :: number)
+					begin(tonumber(x) :: number, tonumber(y) :: number, cx)
 				elseif kind == "move" then
 					extend(tonumber(x) :: number, tonumber(y) :: number, cx)
 				else

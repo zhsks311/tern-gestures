@@ -130,11 +130,13 @@ class Layouts(unittest.TestCase):
             left, top = self.tern.elements(".tn-stage")[0][:2]
             return round(left + x + width / 2), round(top + y + height / 2)
 
-        self.expect((middle(upper), upper), (LEFT, self.first), ((900, 200), lower))
+        place = middle(upper)
+        self.expect((place, upper), (LEFT, self.first), ((900, 200), lower))
+        self.tern.ctl("pip stash-all")  # 옆으로 치운 칸은 자리를 차지하지 않는다
+        self.expect((LEFT, self.first), (place, lower))
+        self.tern.ctl("pip stash-all")
         self.tern.ctl("pip float br")  # 같은 모서리에 하나 더 띄우면 위아래로 쌓인다
         self.expect((middle(upper), upper), (LEFT, self.first), (middle(lower), lower))
-        self.tern.ctl("pip stash-all")  # 옆으로 치운 칸은 자리를 차지하지 않는다
-        self.expect((RIGHT, self.first))
 
     def test_zoomed_pane(self):
         self.open("split_right")

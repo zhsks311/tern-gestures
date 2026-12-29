@@ -28,6 +28,13 @@ class DefaultGestures(unittest.TestCase):
             self.tern.draw(START, strokes)
             self.expect_tabs(count, active)
 
+    def test_two_quick_strokes(self):
+        self.tern.run("new_tab", "new_tab")
+        self.expect_tabs(3, 3)
+        stroke = ("size 1200 700", "down 600 300", "move 560 300", "up")
+        self.tern.feed(*stroke, *stroke)  # 앞 동작이 끝나기 전에 다음 획이 시작된다
+        self.expect_tabs(3, 1)
+
     def test_conversation(self):
         chat = self.tern.open_omp("chat", 8)
         for strokes, number in [("U", 8), ("U", 7), ("U", 6), ("D", 7)]:
