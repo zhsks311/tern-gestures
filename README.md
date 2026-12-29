@@ -10,7 +10,7 @@ English | [한국어](README.ko.md)
 - **Made for long chats.** Jump between the messages you sent to [omp](https://omp.sh).
 - **One stroke, one message.** Send omp a message you often type, such as "Commit and push".
 
-<img src="demo.gif" width="800" alt="With the right mouse button held, a stroke to the right switches to the next tab, and strokes up, down and up jump to the messages sent to omp">
+<img src="demo.gif" width="800" alt="With the right mouse button held, a stroke to the right switches to the next tab, and each stroke up jumps to an earlier message sent to omp">
 
 ## Gestures
 
