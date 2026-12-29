@@ -8,8 +8,9 @@ English | [한국어](README.ko.md)
 - **Your right-click still works.** A click that doesn't move is passed on to Tern.
 - **Any stroke, any command.** Map a stroke to anything in Tern's command palette.
 - **Made for long chats.** Jump between the messages you sent to [omp](https://omp.sh).
+- **One stroke, one message.** Send omp a message you often type, such as "Commit and push".
 
-<img src="demo.gif" width="800" alt="In a Tern window running omp, a stroke to the right switches to the next tab, and a stroke down and then right closes that tab">
+<img src="demo.gif" width="800" alt="With the right mouse button held, a stroke to the right switches to the next tab, and each stroke up jumps to an earlier message sent to omp">
 
 ## Gestures
 
@@ -49,7 +50,9 @@ Tested with Tern 1.0.4 on Windows 11 and on an Apple silicon Mac. The macOS help
 
 ## Change the gestures and the line color
 
-Open Tern's command palette (Ctrl+Shift+P, or ⌘K on a Mac) and run **Change mouse gestures**.
+Open Tern's command palette (Ctrl+Shift+P, or ⌘K on a Mac) and run **Change mouse gestures**. Here a new stroke, → ↓, gets the command **Split right**:
+
+<img src="demo-edit.gif" width="800" alt="Change mouse gestures opens from the command palette. Add a gesture is picked, a stroke right and then down is drawn, Split right is chosen, and drawing the stroke again splits the window">
 
 - **To change a gesture,** pick it, then pick a command. Pick "no action" to turn the gesture off.
 - **To add a gesture,** pick **Add a gesture…**, draw up, down, left and right in any order, then pick a command. Diagonals and free shapes don't count.
@@ -58,6 +61,10 @@ Open Tern's command palette (Ctrl+Shift+P, or ⌘K on a Mac) and run **Change mo
 - **To change the line color,** pick **Line color…**, then a color or your own color code.
 
 You can use every command the palette lists, including those of other plugins. Your changes stay when you update or reinstall.
+
+Here ↓ ← sends "Commit and push". This works in omp chats, not in a shell:
+
+<img src="demo-message.gif" width="800" alt="A stroke down and then left is added, Send a message to omp is picked and Commit and push is typed. Drawing the stroke again sends that message to omp">
 
 ## Update
 
