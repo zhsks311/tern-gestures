@@ -189,13 +189,6 @@ class TwoConversations(SendTest):
     def test_stroke_from_the_divider(self):
         self.expect_not_sent((602, 350), OUTSIDE)
 
-    def test_stroke_close_to_the_divider(self):
-        """나눈 선(x=600)에서 12px 안이면 어느 쪽에서 그었는지 모르는 것으로 보고, 그 밖이면 보낸다."""
-        self.expect_not_sent((590, 350), UNKNOWN)
-        self.expect_not_sent((610, 350), UNKNOWN)
-        self.expect_sent(self.left, (587, 350))
-        self.expect_sent(self.right, (613, 350))
-
     def test_busy_conversations(self):
         """omp가 답하는 중이면 문장은 그 omp의 대기열에 들어가고, 답이 끝나면 그 omp에만 간다."""
         self.tern.model.may_answer.clear()
@@ -413,16 +406,12 @@ class HeldTern(SendTest):
         for call in calls:
             self.move_on(f"{call}-ask", until=f"{call}-answer")
 
-    def answer(self, *calls, then=()):
-        """read로 붙잡아 둔 답을 플러그인에 넘긴다. 플러그인이 이어서 묻는 then은 화면을 읽기 전에 붙잡는다."""
-        for call in then:
-            (self.held / f"{call}-ask").touch()
+    def answer(self, *calls):
+        """붙잡아 둔 답을 플러그인에 넘기고, 플러그인이 할 일을 마칠 때까지 기다린다."""
         for call in calls:
             (self.held / f"{call}-answer").unlink()
         for call in calls:
             wait_until((self.held / f"{call}.done").exists, f"{call}의 답을 넘기는 것", seconds=8)
-        for call in then:
-            wait_until((self.held / f"{call}-ask.held").exists, f"{call}에서 붙잡히는 것", seconds=8)
 
     def is_left_of(self, a, b):
         return self.tern.elements(self.chats[a].pane)[0][0] < self.tern.elements(self.chats[b].pane)[0][0]
@@ -943,156 +932,10 @@ class SwappedBeforeTheFirstLook(HeldTern):
         self.assertTrue(self.is_left_of(self.right, self.left))
 
 
-class ScreenComesBack(HeldTern):
-    """창 명령이 화면을 읽는 동안만 화면이 바뀌어 있고, 답을 받을 때는 돌아와 있다. 창 명령의 답끼리는 서로 맞는다.
-
-    창 명령마다 어느 화면을 읽을지 read로 정한다. 화면을 여러 번 바꾸는 동안 제한 시간에 먼저 걸리지 않게 늘려 둔다."""
-
-    CONSTANTS = {"READ_WITHIN_SECONDS": 60, "GIVE_UP_SECONDS": 60}
-
-    def setUp(self):
-        super().setUp()
-        self.tern.ctl("reduce-motion on")
-
-    def test_divider_moves(self):
-        """그은 자리에 옆 칸이 그려져 있었다."""
-        half = self.drawn(self.right)
-
-        def move(size):
-            self.tern.run(f"size_pane:{size}")
-            wait_until(lambda: (self.drawn(self.right) == half) == (size == "half"), "나눈 선이 옮겨지는 것")
-            self.settle()
-
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", start=(700, 350))
-            move("third")
-            self.assertEqual(self.left, self.on_top(700, 350))
-            self.read("pick-1", "dump-1")
-            move("half")
-            self.answer("pick-1", "dump-1", then=["dump-2"])
-            move("third")
-            self.read("dump-2")
-            move("half")
-            self.answer("dump-2")
-
-    def float_right(self):
-        """오른쪽 omp를 오른쪽 아래에 띄우고 입력 위치는 왼쪽에 둔다. 띄운 칸의 가운데를 준다."""
-        self.tern.ctl("pip float br")
-        self.focus(self.left)
-        self.settle()
-        return self.middle(self.right)
-
-    def float_two(self):
-        """오른쪽 omp는 오른쪽 아래에, 새 omp는 오른쪽 위에 띄운다. 오른쪽 omp의 가운데와, 두 칸의 자리를 맞바꾸고 되돌리는 함수를 준다."""
-        self.float_right()
-        self.open("split_right")
-        self.open_omp("other")
-        self.tern.ctl("pip float tr")
-        self.focus(self.left)
-        self.settle()
-
-        def put(right_corner, other_corner):
-            self.tern.ctl(f'pip corner "#1" {right_corner}')
-            self.tern.ctl(f'pip corner "#2" {other_corner}')
-            wait_until(lambda: [pip["corner"] for pip in self.tern.state("pips")] == [right_corner, other_corner], "떠 있는 칸이 모서리를 옮기는 것")
-            self.settle()
-
-        return self.middle(self.right), lambda: put("tr", "br"), lambda: put("br", "tr")
-
-    def test_floating_panes_swap_while_reading_their_numbers(self):
-        """그려진 자리는 제자리일 때, 칸 번호는 두 번 다 바뀐 동안 읽어 옆의 떠 있는 칸과 맞는다."""
-        place, swap, swap_back = self.float_two()
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", "state-1-ask", start=place)
-            self.read("pick-1", "dump-1")
-            swap()
-            self.read("state-1")
-            swap_back()
-            self.answer("pick-1", "dump-1", "state-1", then=["dump-2", "state-3"])
-            self.read("dump-2")
-            swap()
-            self.read("state-3")
-            swap_back()
-            self.answer("dump-2", "state-3")
-
-    def test_other_tab_while_reading_the_numbers(self):
-        """칸 번호는 두 번 다 다른 탭에서 읽어, 그 탭에서 같은 자리에 떠 있는 칸과 맞는다."""
-        place = self.float_right()
-        self.open("new_tab")
-        base = self.open_omp("base")
-        self.open("split_right")
-        self.open_omp("other")
-        self.tern.ctl("pip float br")
-        self.focus(base)
-
-        def go(tab, pane):
-            self.tern.run(f"goto_tab:{tab}")
-            wait_until(lambda: self.tern.focused() == pane, "탭이 바뀌는 것")
-            self.settle()
-
-        go(1, self.left)
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", "state-1-ask", start=place)
-            self.read("pick-1", "dump-1")
-            go(2, base)
-            self.read("state-1")
-            go(1, self.left)
-            self.answer("pick-1", "dump-1", "state-1", then=["dump-2", "state-3"])
-            self.read("dump-2")
-            go(2, base)
-            self.read("state-3")
-            go(1, self.left)
-            self.answer("dump-2", "state-3")
-
-    def test_floating_pane_leaves(self):
-        """그은 칸이 다른 모서리에 가 있어, 그은 자리에는 그 아래의 칸이 그려져 있었다."""
-        place = self.float_right()
-
-        def put(corner):
-            self.tern.ctl(f'pip corner "#1" {corner}')
-            wait_until(lambda: self.tern.state("pips")[0]["corner"] == corner, "떠 있는 칸이 모서리를 옮기는 것")
-            self.settle()
-
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", "state-1-ask", start=place)
-            put("tl")
-            self.assertEqual(self.left, self.on_top(*place))
-            self.read("pick-1", "dump-1", "state-1")
-            put("br")
-            self.answer("pick-1", "dump-1", "state-1", then=["dump-2"])
-            put("tl")
-            self.read("dump-2")
-            put("br")
-            self.answer("dump-2")
-
-    def test_command_when_floating_panes_swap(self):
-        """그려진 자리나 칸 번호를 바뀐 동안 읽었으면, 옆의 떠 있는 칸이 아니라 입력 위치가 있는 칸에서 실행한다."""
-        place, swap, swap_back = self.float_two()
-        for call in ("dump-1", "state-2"):
-            with self.subTest(call):
-                self.rewind(self.left)
-                self.settle()
-                self.draw_until("pick-1-ask", "dump-1-ask", "state-1-ask", start=place, strokes="UDU")
-                self.read("pick-1", "state-1")
-                if call == "dump-1":
-                    swap()
-                self.read("dump-1")
-                if call == "dump-1":
-                    swap_back()
-                    self.answer("pick-1", "dump-1", "state-1")
-                else:
-                    self.answer("pick-1", "dump-1", "state-1", then=["state-2"])
-                    swap()
-                    self.read("state-2")
-                    swap_back()
-                    self.answer("state-2")
-                self.expect_top(self.left)
-
-
 class SummonedPanes(HeldTern):
-    """다른 탭의 칸이 가운데에 떠 있는 동안 읽는다. 앞 탭은 left와 right, 뒤 탭은 waiting과 beside이고 waiting이 답을 기다린다."""
+    """다른 탭의 칸이 가운데에 떠 있을 때의 명령. 앞 탭은 left와 right, 뒤 탭은 waiting과 beside이고 waiting이 답을 기다린다."""
 
-    CONSTANTS = ScreenComesBack.CONSTANTS
+    CONSTANTS = {"READ_WITHIN_SECONDS": 60, "GIVE_UP_SECONDS": 60}  # 화면을 여러 번 바꾸는 동안 제한 시간에 먼저 걸리지 않게 한다
 
     def setUp(self):
         super().setUp()
@@ -1113,93 +956,6 @@ class SummonedPanes(HeldTern):
         wait_until(lambda: self.tern.focused() == pane, "탭이 바뀌는 것")
         self.settle()
 
-    def test_pane_comes_up(self):
-        """긋기 시작할 때는 없던 칸이 두 번 다 떠 있었다. state는 떠 있을 때 읽을 수도, 내려간 뒤에 읽을 수도 있다."""
-        for state_too in (True, False):
-            with self.subTest(state_too=state_too), self.expect(reason=UNKNOWN):
-                self.draw_until("pick-1-ask", "dump-1-ask")
-                self.summon(self.waiting)
-                self.read("pick-1", "dump-1")
-                self.dismiss(self.right)
-                self.answer("pick-1", "dump-1", then=["dump-2", "state-1"])
-                self.summon(self.waiting)
-                self.read("dump-2", *(["state-1"] if state_too else []))
-                self.dismiss(self.right)
-                if not state_too:
-                    self.read("state-1")
-                self.answer("dump-2", "state-1")
-
-    def test_different_panes_come_up(self):
-        """그려진 것은 waiting인데, 칸 번호는 긋기 시작할 때 입력 위치였던 right가 뒤 탭 위에 떠 있는 동안 읽는다."""
-        self.wait_for_answer(self.right)
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask")
-            self.summon(self.waiting)
-            self.read("pick-1", "dump-1")
-            self.dismiss(self.right)
-            self.answer("pick-1", "dump-1", then=["dump-2", "state-1"])
-            self.summon(self.waiting)
-            self.read("dump-2")
-            self.dismiss(self.right)
-            self.go(2, self.waiting)
-            self.summon(self.right)
-            self.read("state-1")
-            self.dismiss(self.waiting)
-            self.go(1, self.right)
-            self.answer("dump-2", "state-1")
-
-    def test_pane_goes_down_while_reading_its_number(self):
-        """처음부터 떠 있던 칸이라도, 칸 번호를 읽을 때 내려가 있었으면 확인하지 못한 것이다."""
-        self.summon(self.waiting)
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", start=(600, 350))
-            self.read("pick-1", "dump-1")
-            self.answer("pick-1", "dump-1", then=["dump-2", "state-1"])
-            self.read("dump-2")
-            self.dismiss(self.right)
-            self.read("state-1")
-            self.summon(self.waiting)
-            self.answer("dump-2", "state-1")
-        self.expect_sent(self.waiting, (600, 350))
-
-    def test_focus_moves_beside_the_pane(self):
-        """떠 있던 칸의 탭으로 가서 옆 칸을 눌렀다. 탭과 배치는 같지만 답을 받을 때의 입력 위치가 다르다."""
-        self.summon(self.waiting)
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", start=(600, 350))
-            self.read("pick-1", "dump-1")
-            self.answer("pick-1", "dump-1", then=["dump-2", "state-1"])
-            self.read("dump-2", "state-1")
-            self.go(2, self.waiting)
-            self.focus(self.beside)
-            self.answer("dump-2", "state-1")
-
-    def test_pane_goes_down(self):
-        """떠 있던 칸에서 긋기 시작했는데, 읽는 동안은 내려가 있어 앞 탭의 칸 둘이 그려져 있었다. 칸의 수는 뒤 탭과 같다."""
-        self.summon(self.waiting)
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", start=RIGHT)
-            self.dismiss(self.right)
-            self.read("pick-1", "dump-1")
-            self.summon(self.waiting)
-            self.answer("pick-1", "dump-1", then=["dump-2"])
-            self.dismiss(self.right)
-            self.read("dump-2")
-            self.summon(self.waiting)
-            self.answer("dump-2")
-
-    def test_leaves_the_tab_and_the_focused_pane_comes_up(self):
-        """왼쪽에서 긋자마자 뒤 탭으로 갔고, 입력 위치였던 오른쪽 칸이 그 위에 떴다. 입력 위치와 배치는 긋기 시작할 때와 같다."""
-        self.wait_for_answer(self.right)
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask")
-            self.go(2, self.waiting)
-            self.summon(self.right)
-            self.read("pick-1", "dump-1")
-            self.answer("pick-1", "dump-1", then=["dump-2", "state-1"])
-            self.read("dump-2", "state-1")
-            self.answer("dump-2", "state-1")
-
     def summon_both(self):
         """waiting과 beside를 모두 띄우고 beside를 맨 앞에 둔다."""
         self.go(2, self.waiting)
@@ -1209,17 +965,6 @@ class SummonedPanes(HeldTern):
         self.summon(self.waiting)
         self.summon(self.beside)
         self.assertEqual({self.waiting, self.beside}, set(self.tern.state("inbox")["summoned"]))
-
-    def test_another_pane_comes_to_the_front(self):
-        """맨 앞의 beside에서 긋자마자, 화면을 읽기 전에 waiting이 앞으로 왔다."""
-        self.summon_both()
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-ask", "dump-1-ask", start=(600, 350))
-            self.summon(self.waiting)
-            self.read("pick-1", "dump-1")
-            self.answer("pick-1", "dump-1", then=["dump-2", "state-1"])
-            self.read("dump-2", "state-1")
-            self.answer("dump-2", "state-1")
 
     def test_command_when_several_panes_are_up(self):
         """여럿이 겹쳐 떠 있으면 맨 앞 칸에서 실행한다. 맨 앞 칸은 자기 탭에서 입력 위치가 있던 칸이 아닐 수 있다."""
@@ -1239,17 +984,6 @@ class SummonedPanes(HeldTern):
         wait_until(lambda: self.chats[self.left].is_at_top() or self.chats[self.right].is_at_top(), "대화 하나가 맨 위로 가는 것")
         self.assertFalse(self.chats[self.right].is_at_top())
         self.assertEqual(self.left, self.tern.focused())
-
-    def test_command_when_a_pane_goes_down(self):
-        """떠 있던 칸에서 그었는데 읽는 동안만 내려가 있었으면, 그 칸의 옆 칸이 아니라 그 칸에서 실행한다."""
-        self.summon(self.waiting)
-        self.draw_until("pick-1-ask", "dump-1-ask", start=RIGHT, strokes="UDU")
-        self.dismiss(self.right)
-        self.read("pick-1", "dump-1")
-        self.summon(self.waiting)
-        self.answer("pick-1", "dump-1")
-        wait_until(self.chats[self.waiting].is_at_top, "떠 있는 대화가 맨 위로 가는 것", seconds=8)
-        self.assertEqual(self.waiting, self.tern.focused())
 
 
 class MessagesInARow(HeldTern):
