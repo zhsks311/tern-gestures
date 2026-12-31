@@ -20,6 +20,9 @@ local READ_WITHIN_SECONDS = 0.5
 -- 칸을 찾기 시작해 이만큼 지나도 끝나지 않으면 답이 오지 않는 것으로 본다.
 -- ponytail: 고정값. 2초 제한(ctl.luau)의 창 명령을 차례로 두 번 묻는 4초보다 길어야 한다. 그 제한이나 차례가 늘면 함께 늘린다.
 local GIVE_UP_SECONDS = 5
+-- Tern은 omp가 앞 문장의 일을 시작할 때까지 같은 omp에 문장을 더 받지 않는다("busy"). 보통 0.01~0.04초 걸린다.
+-- ponytail: 고정값. omp가 이보다 늦게 시작하면 뒤 문장은 보내지 않았다고 알린다. 자주 그러면 "busy"일 때 다시 보낸다.
+local AFTER_MESSAGE_MS = 300
 local DRAWN = ".tn-stage, .tn-stage>.tn-pane:not(.off)"
 
 --- 창 명령이 알려 준 요소가 칸이거나 칸 안에 있으면 그 칸의 클래스와 순서.
@@ -307,7 +310,7 @@ local function run_first(cx: WindowCx)
 	end
 	table.remove(turns, 1)
 	if turns[1] and turns[1].found then
-		tern.timer(0, function(nextCx)
+		tern.timer(if turn.is_message then AFTER_MESSAGE_MS else 0, function(nextCx)
 			run_first(assert(nextCx))
 		end)
 	end
