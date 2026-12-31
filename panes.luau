@@ -104,6 +104,21 @@ local function tile_at(node: TabTree, tiles: { Drawn }, hit: Drawn): number?
 	return tile_at(node[2], table.move(tiles, first + 1, #tiles, 1, {}), hit)
 end
 
+--- `rect`를 `node`의 비율대로 나눴을 때 `place`에 있는 칸. 그려진 자리와 달리 긋기 시작할 때(`layout`)의 것이다.
+--- 칸의 최소 크기와 여백 때문에 나눈 선 가까이에서는 그려진 자리와 다를 수 있어, 이것만으로 칸을 정하지 않는다.
+local function pane_by_ratio(node: TabTree, rect: Rect, place: Place): number
+	if node.pane then
+		return node.pane
+	end
+	local axis = if node.split == "right" then 1 else 2
+	local first_size = rect[axis + 2] * node.ratio
+	local is_first = (if axis == 1 then place.x else place.y) < rect[axis] + first_size
+	local part = { table.unpack(rect) }
+	part[axis] = if is_first then rect[axis] else rect[axis] + first_size
+	part[axis + 2] = if is_first then first_size else rect[axis + 2] - first_size
+	return pane_by_ratio(if is_first then node[1] else node[2], part, place)
+end
+
 --- 한 칸을 크게 보면 그 칸만 그려진다. 입력 위치가 떠 있는 칸에 있으면, 크게 본 칸은 그 칸이 떠 있는 바탕이다.
 local function zoomed_tile(layout: TabLayout): number
 	for _, float in layout.floats do
@@ -116,7 +131,15 @@ end
 
 --- 떠 있는 칸은 Tern이 알려 준 자리(`pips`)와 그려진 자리를 맞춰 찾는다. `pips`의 자리는 `stage`에서 떨어진 거리다.
 --- 펼치거나 접는 중이면 자리가 서로 어긋난다. 다른 칸으로 잘못 알지 않게, 그려진 칸이 모두 하나씩 맞을 때만 믿는다.
-local function float_at(pips: { any }, floats: { Drawn }, hit: Drawn, stage: Rect): number?
+--- `pips`와 그려진 자리는 따로 읽는다. 그사이 칸이 모서리를 옮겼다 돌아왔을 수 있어, 긋기 시작할 때(`layout`)의 모서리와 다르면 믿지 않는다.
+local function float_at(layout: TabLayout, pips: { any }, floats: { Drawn }, hit: Drawn, stage: Rect): number?
+	for _, pip in pips do
+		for _, float in layout.floats do
+			if float.pane == pip.id and float.corner ~= pip.corner then
+				return nil
+			end
+		end
+	end
 	local found = nil
 	local used: { [number]: boolean } = {}
 	for _, float in floats do
@@ -146,8 +169,16 @@ local function float_at(pips: { any }, floats: { Drawn }, hit: Drawn, stage: Rec
 	return found
 end
 
+--- 다른 탭에서 불려 나와 맨 앞에 있는 칸. 불려 나온 동안 입력 위치가 거기 있다.
+--- 입력 위치와 불려 나온 칸을 한 번의 답(`state`)에서 함께 읽어야, 그 칸이 내려간 뒤의 입력 위치를 그 칸으로 잘못 알지 않는다.
+local function summoned_in(layout: TabLayout, state: any): number?
+	local focused = state.focused and state.focused.id
+	return if focused == layout.focus and table.find(state.inbox.summoned, focused) then focused else nil
+end
+
 --- 명령을 실행할 칸. 모르면 입력 위치가 있는 칸에서 실행하면 되므로, 늦어지지 않게 확인을 더 하지 않는다.
-local function identify(layout: TabLayout, picked: any, reply: any, cx: WindowCx, done: Act)
+--- 창 명령마다 읽은 순간이 다르다. 짚은 칸의 `.on`은 그때의 입력 위치라서, 답을 받을 때의 입력 위치와 견주지 않는다.
+local function identify(layout: TabLayout, place: Place, picked: any, reply: any, cx: WindowCx, done: Act)
 	if not picked or not reply then -- 창 명령이 답하지 않았다
 		return done(nil, cx, false)
 	end
@@ -155,12 +186,10 @@ local function identify(layout: TabLayout, picked: any, reply: any, cx: WindowCx
 	if not classes or has(classes, "glimpse") then -- glimpse는 탭 위에 잠깐 띄운 편집기다
 		return done(nil, cx, true)
 	end
-	local focused = cx.session:focused()
-	if has(classes, "on") and focused == layout.focus then -- 그사이 입력 위치가 옮겨졌으면 그려진 자리로 찾는다
-		return done(focused, cx, false)
-	end
-	if has(classes, "summoned") then -- 다른 탭에서 불려 나온 칸이 여럿 겹쳤을 때 뒤의 것
-		return done(nil, cx, false)
+	if has(classes, "summoned") then
+		return ctl({ "state" }, function(state, stateCx)
+			done(if state then summoned_in(layout, state) else nil, stateCx, false)
+		end)
 	end
 	local screen = screen_from(reply)
 	local hit = screen and find_drawn(screen, nth)
@@ -174,8 +203,13 @@ local function identify(layout: TabLayout, picked: any, reply: any, cx: WindowCx
 		local is_whole = #screen.tiles == count_tiles(layout.root) -- 그사이 칸이 열리거나 닫혔으면 다르다
 		return done(if is_whole then tile_at(layout.root, screen.tiles, hit) else nil, cx, false)
 	end
+	local x, y, width, height = table.unpack(hit.rect)
+	local around = { x - FLOAT_SHRINK_PX, y - FLOAT_SHRINK_PX, width + 2 * FLOAT_SHRINK_PX, height + 2 * FLOAT_SHRINK_PX }
+	if not contains(around, place) then -- 짚은 뒤 다른 모서리로 갔다
+		return done(nil, cx, false)
+	end
 	ctl({ "state" }, function(state, stateCx)
-		done(if state then float_at(state.pips, screen.floats, hit, screen.stage) else nil, stateCx, false)
+		done(if state then float_at(layout, state.pips, screen.floats, hit, screen.stage) else nil, stateCx, false)
 	end)
 end
 
@@ -253,13 +287,13 @@ local function prove(layout: TabLayout, place: Place, first: { [string]: any }, 
 	end
 	local is_float = has(classes, "pip")
 
-	local function pane_in(now: Screen, elements: { any }, pips: { any }?, focused: number?): number?
+	local function pane_in(now: Screen, elements: { any }, state: any): number?
 		local hit = find_drawn(now, nth)
 		if not hit or has(hit.classes, "pip") ~= is_float or not contains(hit.rect, place) then
 			return nil
 		end
-		if has(hit.classes, "summoned") then -- 다른 탭에서 불려 나온 칸. 불려 나온 동안 입력 위치가 거기 있다
-			return if has(hit.classes, "on") and focused == layout.focus then focused else nil
+		if has(hit.classes, "summoned") then -- `.on`이 없으면 여럿 겹쳤을 때 뒤의 것이다
+			return if state and has(hit.classes, "on") then summoned_in(layout, state) else nil
 		end
 		for _, panes in { now.tiles, now.floats } do
 			for _, other in panes do
@@ -277,23 +311,25 @@ local function prove(layout: TabLayout, place: Place, first: { [string]: any }, 
 			end
 		end
 		if is_float then
-			return if pips then float_at(pips, now.floats, hit, now.stage) else nil
+			local is_still = first.state and state and order_of(first.state.pips) == order_of(state.pips)
+			return if is_still then float_at(layout, state.pips, now.floats, hit, now.stage) else nil
 		end
 		if layout.zoomed then
 			return if #now.tiles == 1 then zoomed_tile(layout) else nil
 		end
-		return if #now.tiles == count_tiles(layout.root) then tile_at(layout.root, now.tiles, hit) else nil
+		local pane = if #now.tiles == count_tiles(layout.root) then tile_at(layout.root, now.tiles, hit) else nil
+		-- 두 번 다 나눈 선이 옮겨진 동안 읽었으면 두 화면은 서로 같다. 긋기 시작할 때의 비율로도 같은 칸이어야 한다
+		return if pane == pane_by_ratio(layout.root, now.stage, place) then pane else nil
 	end
 
 	ask_all({
 		dump = { "dump", `{DRAWN}, {picked.nth}` },
-		state = if is_float then { "state" } else nil :: any,
+		state = if is_float or has(classes, "summoned") then { "state" } else nil :: any,
 	}, function(last, nowCx)
 		local now = last.dump and screen_from(last.dump)
-		local pips = first.state and last.state and order_of(first.state.pips) == order_of(last.state.pips) and last.state.pips
 		local pane = nil
 		if now and is_same_screen(before, now, place) and is_unchanged(nowCx) then
-			pane = pane_in(now, last.dump.elements, pips or nil, nowCx.session:focused())
+			pane = pane_in(now, last.dump.elements, last.state)
 		end
 		done(if pane and nowCx.session:tab_of(pane) == layout.tab then pane else nil, nowCx, false)
 	end)
@@ -383,7 +419,7 @@ return function(cx: WindowCx, place: Place, may_send: boolean): (cx: WindowCx, i
 		}, function(replies, nowCx)
 			first = replies
 			if not is_alone then
-				identify(layout, replies.pick, replies.dump, nowCx, function(pane, doneCx, is_outside)
+				identify(layout, place, replies.pick, replies.dump, nowCx, function(pane, doneCx, is_outside)
 					if arrangement(current_layout(doneCx)) ~= arrangement(layout) then -- 찾는 사이 탭이나 칸이 바뀌었다
 						pane, is_outside = nil, false
 					end
