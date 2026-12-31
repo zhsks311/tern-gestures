@@ -38,11 +38,11 @@
     "maxFiles": 200,
     "maxFileBytes": 1048576,
     "maxTotalSourceBytes": 16777216,
-    "maxModelCallsPerGroup": 30,
+    "maxModelCallsPerGroup": 40,
     "maxModelCallsPerDay": 300,
     "maxInputTokens": 98304,
     "maxOutputTokens": 24576,
     "requestTimeoutSeconds": 300,
-    "runTimeoutSeconds": 900
+    "runTimeoutSeconds": 1080
   }
 }
