@@ -388,6 +388,12 @@ def running_tern(size=(1200, 700), saved=None, **settings):
     (DATA / "kv.json").write_text(json.dumps({"checked_at": int(time.time())} | (saved or {})), "utf-8")
     defaults = {"language": "en", "auto_update": False, "update_tools": False, "theme": "Dark", "material": "Solid", "shell": "cmd.exe"}
     (HOME / "cfg/settings.json").write_text(json.dumps(defaults | settings), "utf-8")
+    # auto_update를 꺼도 새 버전을 시험 폴더에 내려받아 알림을 띄운다. 폴더 자리에 파일을 두어 내려받지 못하게 한다
+    updates = LOCAL / "Tern/updates"
+    if updates.is_dir():
+        shutil.rmtree(updates)
+    updates.parent.mkdir(parents=True, exist_ok=True)
+    updates.touch()
     install_plugin()
     model = FakeModel()
     threading.Thread(target=model.serve_forever, daemon=True).start()
