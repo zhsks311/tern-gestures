@@ -1,3 +1,4 @@
 # 기기마다 build.cmd나 build.sh로 만든다
 /gesture.exe
 /gesture
+__pycache__/
