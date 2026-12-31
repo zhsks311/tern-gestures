@@ -10,11 +10,16 @@ type Screen = { width: number, height: number, stage: Rect, tiles: { Drawn }, fl
 export type Place = { x: number, y: number, width: number, height: number } -- 긋기 시작한 자리와 그때의 창 크기
 --- `is_outside`는 칸이 아닌 곳이었다는 뜻이다. `pane`이 nil이고 `is_outside`도 아니면 어느 칸인지 알 수 없다.
 export type Act = (pane: number?, cx: WindowCx, is_outside: boolean) -> ()
+type Found = { pane: number?, is_outside: boolean }
+type Turn = { act: Act, is_message: boolean, found: Found? } -- 놓았지만 아직 실행하지 않은 획. 칸을 찾는 중이면 found가 nil이다
 
 -- 떠 있는 칸은 가만히 있을 때 조금 줄어든 크기로 그려진다. 나란히 펼친 칸 사이의 거리보다는 훨씬 작다.
 local FLOAT_SHRINK_PX = 32
 -- 자리를 이보다 늦게 읽었으면, 긋기 시작한 순간 그 자리에 있던 것이 그사이 닫혔을 수 있다(예: 명령 팔레트). 보통 0.1초쯤 걸린다.
 local READ_WITHIN_SECONDS = 0.5
+-- 칸을 찾기 시작해 이만큼 지나도 끝나지 않으면 답이 오지 않는 것으로 본다.
+-- ponytail: 고정값. 2초 제한(ctl.luau)의 창 명령을 차례로 두 번 묻는 4초보다 길어야 한다. 그 제한이나 차례가 늘면 함께 늘린다.
+local GIVE_UP_SECONDS = 5
 local DRAWN = ".tn-stage, .tn-stage>.tn-pane:not(.off)"
 
 --- 창 명령이 알려 준 요소가 칸이거나 칸 안에 있으면 그 칸의 클래스와 순서.
@@ -291,28 +296,64 @@ local function prove(layout: TabLayout, place: Place, first: { [string]: any }, 
 	end)
 end
 
+local turns: { Turn } = {} -- 먼저 놓은 획이 앞이다
+
+--- 맨 앞 획의 칸을 찾았으면 그 동작을 실행한다. 뒤 획은 저마다 새 콜백에서 실행해, 앞 동작이 바꾼 화면을 보고 앞 동작의 오류에 멈추지 않는다.
+local function run_first(cx: WindowCx)
+	local turn = turns[1]
+	local found = turn and turn.found
+	if not found then
+		return
+	end
+	table.remove(turns, 1)
+	if turns[1] and turns[1].found then
+		tern.timer(0, function(nextCx)
+			run_first(assert(nextCx))
+		end)
+	end
+	turn.act(found.pane, cx, found.is_outside)
+end
+
+--- 칸을 끝내 찾지 못한 획과 그 뒤에서 기다리던 획을 버린다. 한참 뒤에 실행하면 안 되므로 명령은 그만두고, 문장은 보내지 않았다고 알린다.
+local function give_up(turn: Turn, cx: WindowCx)
+	local index = table.find(turns, turn)
+	if not index or turn.found then
+		return
+	end
+	for _ = index, #turns do
+		local dropped = assert(table.remove(turns, index))
+		if dropped.is_message then
+			dropped.act(nil, cx, false)
+		end
+	end
+end
+
 --- `place`에 있는 칸을 찾기 시작한다. 창 명령이 0.1초쯤 걸리고 그사이 화면이 바뀔 수 있으므로 긋기 시작할 때 부른다.
---- 돌려준 함수에 할 일을 넘기면 찾은 뒤에 한 번 부른다. 문장을 보낼 칸이면 `is_message`를 준다.
+--- 돌려준 함수에 할 일을 넘기면, 칸을 찾고 앞서 놓은 획의 할 일도 끝난 뒤에 한 번 부른다. 문장을 보낼 칸이면 `is_message`를 준다.
 --- `may_send`는 이 획이 문장을 보내는 제스처가 될 수 있는가다. 아니면 문장을 보낼 칸은 찾지 않는다.
 --- 칸이 하나뿐이면 입력 위치를 옮길 곳이 없다. 명령은 묻지 않고 바로 nil을 주어 동작이 늦어지지 않게 한다.
 return function(cx: WindowCx, place: Place, may_send: boolean): (cx: WindowCx, is_message: boolean, act: Act) -> ()
 	local layout = current_layout(cx)
 	local is_alone = not layout or (layout.root.pane ~= nil and #layout.floats == 0)
-	local found: { [boolean]: { pane: number?, is_outside: boolean } } = {} -- is_message마다 찾은 칸
-	local waiting: { [boolean]: Act } = {}
+	local asked = os.clock()
+	local found: { [boolean]: Found } = {} -- is_message마다 찾은 칸
+	local waiting: { [boolean]: Turn } = {}
 
 	local function finish(is_message: boolean): Act
 		return function(pane, doneCx, is_outside)
 			found[is_message] = { pane = pane, is_outside = is_outside }
-			if waiting[is_message] then
-				waiting[is_message](pane, doneCx, is_outside)
+			local turn = waiting[is_message]
+			if turn then
+				turn.found = found[is_message]
+				if turns[1] == turn then
+					run_first(doneCx)
+				end
 			end
 		end
 	end
 
 	local is_looking = layout ~= nil and (may_send or not is_alone)
 	if layout and is_looking then
-		local asked = os.clock()
 		local first: { [string]: any }? = nil
 		local state: any = nil
 		local function prove_when_ready(nowCx: WindowCx)
@@ -350,13 +391,18 @@ return function(cx: WindowCx, place: Place, may_send: boolean): (cx: WindowCx, i
 		end)
 	end
 	return function(nowCx, is_message, act)
-		local result = found[is_message]
-		if result then
-			act(result.pane, nowCx, result.is_outside)
-		elseif not is_looking or (is_message and not may_send) or (is_alone and not is_message) then
-			act(nil, nowCx, false)
-		else
-			waiting[is_message] = act
+		local turn: Turn = { act = act, is_message = is_message, found = found[is_message] }
+		if not is_looking or (is_message and not may_send) or (is_alone and not is_message) then
+			turn.found = { is_outside = false }
+		end
+		table.insert(turns, turn)
+		if not turn.found then
+			waiting[is_message] = turn
+			tern.timer((asked + GIVE_UP_SECONDS - os.clock()) * 1000, function(lateCx)
+				give_up(turn, assert(lateCx))
+			end)
+		elseif turns[1] == turn then
+			run_first(nowCx)
 		end
 	end
 end

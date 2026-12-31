@@ -20,6 +20,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 NAME = f"tern-{REPO.name}"  # worktree마다 달라서 여러 작업자의 시험이 섞이지 않는다
 HOME = Path(os.environ["TEMP"]).resolve() / NAME / "live"
+# 사용자의 Tern이 내려받아 둔 업데이트를 보면 알림이 떠서 시험의 알림을 가린다. 비어 있으면 켜는 데 15초쯤 걸려서 시험 사이에 지우지 않는다.
+LOCAL = HOME.with_name("local")
 DATA = HOME / "cfg/plugin-data/gestures"  # tern.plugin.data
 SOCKET = rf"\\.\pipe\{NAME}"
 PORT = int(os.environ.get("GESTURES_TEST_PORT", "47821"))  # 여러 worktree에서 동시에 돌릴 때만 바꾼다
@@ -37,12 +39,14 @@ def test_env():
         "TERN_DAEMON_SOCKET": SOCKET,
         "STENCIL_LOG_DIR": str(HOME / "logs"),
         "TERN_BLOB_DIR": str(HOME / "blobs"),
+        "LOCALAPPDATA": str(LOCAL),
     }
 
 
 def assert_isolated(env):
     for name in ("TERN_CONFIG_DIR", "STENCIL_LOG_DIR", "TERN_BLOB_DIR"):
         assert Path(env[name]).is_relative_to(HOME), f"{name}이 시험 폴더가 아니다"
+    assert env["LOCALAPPDATA"] == str(LOCAL), "사용자의 Tern과 같은 폴더를 쓴다"
     assert env["TERN_DAEMON_SOCKET"] == SOCKET, "소켓이 시험용이 아니다"
     assert not is_running(), f"{NAME} 소켓이나 {PORT} 포트를 쓰는 프로그램이 이미 있다"
 
