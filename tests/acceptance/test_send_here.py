@@ -56,6 +56,14 @@ class SendTest(unittest.TestCase):
             time.sleep(0.3)
         self.fail(f"{pane}번 칸으로 가지 못했다")
 
+    def drawn(self, pane):
+        return self.tern.elements(self.chats[pane].pane)[0]
+
+    def on_top(self, x, y):
+        """(x, y)에서 맨 앞에 그려진 omp의 칸 번호."""
+        nth = self.tern.ctl(f"pick {x} {y}")["nth"].split(">")
+        return next((pane for pane, chat in self.chats.items() if chat.pane.split(">")[-1] in nth), None)
+
     def toast(self):
         return self.tern.text(".toast")
 
@@ -219,14 +227,6 @@ class Layouts(SendTest):
         self.tern.ctl("pip float br")
         return pane
 
-    def drawn(self, pane):
-        return self.tern.elements(self.chats[pane].pane)[0]
-
-    def on_top(self, x, y):
-        """(x, y)에서 맨 앞에 그려진 omp의 칸 번호."""
-        nth = self.tern.ctl(f"pick {x} {y}")["nth"].split(">")
-        return next((pane for pane, chat in self.chats.items() if chat.pane.split(">")[-1] in nth), None)
-
     def test_floating_panes(self):
         floats = [self.float_omp(name) for name in ("one", "two")]  # 같은 모서리에 위아래로 놓인다
         for pane in floats:
@@ -294,27 +294,29 @@ class HeldTern(SendTest):
     def change_plugin(self, plugin):
         pass
 
+    def next_stroke(self, **steps):
+        """다음 획의 단계를 둘 폴더를 만든다. 획마다 따로라서, 앞 획을 붙잡은 채 그은 획은 붙잡히지 않는다."""
+        folder = live.DATA / "hold" / str(time.monotonic_ns())
+        folder.mkdir(parents=True)
+        for step, text in steps.items():
+            (folder / step).write_text(text)
+        (folder.parent / "round").write_text(folder.name)
+        return folder
+
     def draw_until(self, *steps, start=LEFT, strokes="DL", release="up"):
         """start에서 긋고, 플러그인이 steps에 모두 닿아 붙잡힐 때까지 기다린다."""
-        folder = live.DATA / "hold"
-        folder.mkdir(exist_ok=True)
-        for step in steps:
-            (folder / f"{step}.held").unlink(missing_ok=True)
-            (folder / step).touch()
-        (folder / "round").write_text(str(time.monotonic_ns()))
+        self.held = self.next_stroke(**dict.fromkeys(steps, ""))
         self.tern.draw(start, strokes, release=release)
         for step in steps:
-            wait_until((folder / f"{step}.held").exists, f"{step}에서 붙잡히는 것", seconds=8)
+            wait_until((self.held / f"{step}.held").exists, f"{step}에서 붙잡히는 것", seconds=8)
 
     def move_on(self, step, until=None):
-        """step에서 놓아 준다. until이 있으면 그 단계에서 다시 붙잡는다."""
-        folder = live.DATA / "hold"
+        """draw_until로 붙잡은 획을 step에서 놓아 준다. until이 있으면 그 단계에서 다시 붙잡는다."""
         if until:
-            (folder / f"{until}.held").unlink(missing_ok=True)
-            (folder / until).touch()
-        (folder / step).unlink()
+            (self.held / until).touch()
+        (self.held / step).unlink()
         if until:
-            wait_until((folder / f"{until}.held").exists, f"{until}에서 붙잡히는 것", seconds=8)
+            wait_until((self.held / f"{until}.held").exists, f"{until}에서 붙잡히는 것", seconds=8)
 
     def is_left_of(self, a, b):
         return self.tern.elements(self.chats[a].pane)[0][0] < self.tern.elements(self.chats[b].pane)[0][0]
@@ -554,9 +556,17 @@ class StrokesInARow(HeldTern):
         """탭마다 켜져 있는가."""
         return [tab["active"] for tab in self.tern.state("tabs")]
 
-    def draw_behind(self, strokes, start=LEFT):
-        self.tern.draw(start, strokes)
-        time.sleep(1)  # 이 획의 칸 찾기가 끝난다
+    def draw_behind(self, strokes, start=LEFT, last=("dump-2",), slowly=False):
+        """붙잡힌 획의 뒤에 긋고, 이 획의 칸 찾기가 끝나고 줄에 설 때까지 기다린다. last는 이 획이 마지막으로 묻는 창 명령이다.
+
+        slowly면 칸을 다 찾은 뒤에 놓는다."""
+        folder = self.next_stroke()
+        self.tern.draw(start, strokes, release=None if slowly else "up")
+        for call in last:
+            wait_until((folder / f"{call}.done").exists, f"뒤 획이 {call}의 답까지 받는 것", seconds=4)
+        if slowly:
+            self.tern.feed("up")
+        wait_until(lambda: not self.tern.elements(".trail"), "뒤 획을 놓는 것", seconds=4)
 
     def expect_new_tab_then_previous(self):
         wait_until(lambda: len(self.tabs()) == 2, "새 탭이 열리는 것")
@@ -570,17 +580,26 @@ class StrokesInARow(HeldTern):
         self.move_on("pick-1-answer")
         self.expect_new_tab_then_previous()
 
+    def test_messages(self):
+        """뒤 문장의 칸을 먼저 찾아도, 문장마다 자기가 그은 칸에 그은 순서대로 간다."""
+        with self.expect(sent=[(self.left, SENTENCE), (self.left, OTHER), (self.left, SENTENCE), (self.right, OTHER)]):
+            before = self.delivered()
+            self.draw_until("dump-2-answer")
+            self.draw_behind("UR")  # 같은 omp에 이어 보낸다. Tern은 앞 문장의 일이 시작되기 전에는 다음 문장을 받지 않는다
+            self.draw_behind("DL")
+            self.draw_behind("UR", start=RIGHT, slowly=True)
+            self.assertEqual(before, self.delivered())
+            self.move_on("dump-2-answer")
+
     def test_first_lookup_is_never_answered(self):
         """앞 획의 창 명령에 아무도 답하지 않으면, 제한 시간이 지난 뒤 순서대로 실행된다."""
         with socket.create_server(("127.0.0.1", 0)) as nobody:
             nobody.settimeout(8)
-            folder = live.DATA / "hold"
-            folder.mkdir()
-            (folder / "pick-1-nobody").write_text(str(nobody.getsockname()[1]))
-            (folder / "round").write_text("nobody")
+            self.next_stroke(**{"pick-1-nobody": str(nobody.getsockname()[1])})
             self.tern.draw(LEFT, "RU")
             with nobody.accept()[0]:
-                self.tern.draw(LEFT, "L")
+                self.draw_behind("L")
+                self.assertEqual([True], self.tabs())
                 self.expect_new_tab_then_previous()
 
     def test_message_then_command(self):
@@ -630,24 +649,107 @@ class StrokesInARow(HeldTern):
             self.move_on("pick-1-answer")
             wait_until(lambda: self.tern.elements(".mdl-layer.alert"), "닫을지 묻는 창이 뜨는 것")
 
-    def test_first_lookup_never_ends(self):
-        """앞 획의 칸 찾기가 끝나지 않으면 기다리던 동작까지 그만두고, 새로 그은 획은 그대로 된다."""
-        with self.expect(reason=UNKNOWN):
-            self.draw_until("pick-1-answer", strokes="RU")
-            self.tern.draw(LEFT, "DL")
-            self.tern.draw(LEFT, "RU")
-        self.assertEqual([True], self.tabs())
-        self.tern.draw(LEFT, "RU")
-        wait_until(lambda: self.tabs() == [False, True], "새로 그은 획이 새 탭을 여는 것")
-        self.move_on("pick-1-answer")  # 너무 늦게 온 답
+    def wait_while(self, change, start, now_there, **stroke):
+        """칸을 확인한 문장이 앞 명령을 기다리는 동안 change로 화면을 바꿔, start에 now_there의 omp가 오게 한다."""
+        self.draw_until("pick-1-answer", start=TAB_BAR, strokes="DUD")
+        self.draw_behind("DL", start=start, **stroke)
+        change()
+        self.assertEqual(now_there, self.on_top(*start))
+        self.move_on("pick-1-answer")
+
+    def test_other_pane_takes_the_place_of_a_waiting_message(self):
+        """기다리는 동안 그은 자리에 다른 omp가 와도, 문장은 그은 칸의 omp에만 간다."""
+        place = (120, 120)  # 왼쪽 칸의 구석. 왼쪽 위에 띄운 칸이 여기를 덮는다
+
+        def swap():
+            self.tern.run("move_pane:left")
+
+        def swap_back():
+            self.focus(self.right)
+            self.tern.run("move_pane:right")
+
+        def zoom():
+            self.tern.run("zoom")
+
+        def zoom_out():
+            if self.tern.state("tabs")[0]["zoomed"]:
+                self.tern.run("zoom")
+
+        def float_over():
+            self.tern.ctl("pip float tl")
+
+        def dock():
+            self.focus(self.right)
+            self.tern.ctl("pip dock right")
+
+        for change, undo in ((swap, swap_back), (zoom, zoom_out), (float_over, dock)):
+            self.focus(self.right)
+            with self.subTest(change.__name__):
+                with self.expect(sent=[(self.left, SENTENCE)]):
+                    self.wait_while(change, place, self.right)
+                self.assertEqual(self.left, self.tern.focused())
+            undo()
+
+    def test_floating_pane_leaves_the_place_of_a_waiting_message(self):
+        self.tern.ctl("pip float br")
+        self.focus(self.left)
         time.sleep(1)
-        self.assertEqual([False, True], self.tabs())
+        x, y, width, height = self.drawn(self.right)
+        place = round(x + width / 2), round(y + height / 2)
+        with self.expect(sent=[(self.right, SENTENCE)]):
+            self.wait_while(lambda: self.tern.ctl('pip corner "#1" tl'), place, self.left, last=("dump-2", "state-3"))
+        self.assertEqual(self.right, self.tern.focused())
+
+    def test_pane_of_a_waiting_message_moves_to_another_tab(self):
+        def move():
+            self.focus(self.left)
+            self.tern.ctl("move-pane new-tab")
+            self.tern.run("previous_tab")
+            wait_until(lambda: self.tern.focused() == self.right, "앞 탭으로 돌아오는 것")
+
+        with self.expect(reason=UNKNOWN):
+            self.wait_while(move, LEFT, self.right)
+        self.assertEqual(self.right, self.tern.focused())
+
+    def test_first_lookup_never_ends(self):
+        """앞 획의 칸 찾기가 끝나지 않으면 기다리던 동작까지 그만두고, 늦게 온 답으로도 실행하지 않는다. 새로 그은 획은 그대로 된다."""
+        for step, strokes in (("pick-1-answer", "RU"), ("dump-2-answer", "DL")):  # 명령과 문장. 저마다 마지막 답을 붙잡는다
+            with self.subTest(strokes):
+                with self.expect(reason=UNKNOWN):
+                    self.draw_until(step, strokes=strokes)
+                    self.draw_behind("RU")
+                    self.draw_behind("UR", start=RIGHT)
+                self.assertEqual([True], self.tabs())
+                self.expect_sent(self.right, RIGHT)  # 답이 아직 오지 않았어도 새로 그은 획은 된다
+                before = self.delivered()
+                self.move_on(step)
+                wait_until((self.held / f"{step.removesuffix('-answer')}.done").exists, "늦은 답을 넘기는 것")
+                time.sleep(1)
+                self.assertEqual(before, self.delivered())
+                self.assertEqual(("", [True], self.right), (self.toast(), self.tabs(), self.tern.focused()))
+
+    def test_finished_stroke_does_not_drop_a_later_one(self):
+        """이미 실행한 획의 제한 시간이 지나도, 그때 칸을 찾고 있던 획은 버려지지 않는다."""
+        with self.expect(sent=[(self.left, SENTENCE)]):
+            self.draw_until("dump-2-ask")
+            first = time.monotonic()
+            self.move_on("dump-2-ask")
+        with self.expect(sent=[(self.right, OTHER)]):
+            time.sleep(max(0, first + 3 - time.monotonic()))
+            self.draw_until("dump-2-ask", start=RIGHT, strokes="UR")
+            self.assertLess(time.monotonic(), first + 4.5)  # 앞 획의 제한 시간 5초가 아직 지나지 않았다
+            time.sleep(first + 5.5 - time.monotonic())
+            self.move_on("dump-2-ask")
 
     def test_nothing_to_wait_for(self):
-        """앞에 기다리는 획이 없고 칸이 하나뿐이면, 창 명령이 답하기 전에 바로 실행한다."""
+        """앞에 기다리는 획이 없고 칸이 하나뿐이면, 창 명령이 답하기 전에 바로 실행한다. 답이 와도 다시 실행하지 않는다."""
         self.open("new_tab")
         self.draw_until("pick-1-ask", strokes="RU")
         wait_until(lambda: self.tabs() == [False, False, True], "붙잡힌 채로 새 탭이 열리는 것", seconds=2)
+        self.move_on("pick-1-ask")
+        wait_until((self.held / "pick-1.done").exists, "늦은 답을 넘기는 것")
+        time.sleep(1)
+        self.assertEqual([False, False, True], self.tabs())
 
 
 class FloatsDrawnAtOnePlace(SendTest):
