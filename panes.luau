@@ -336,19 +336,31 @@ local function prove(layout: TabLayout, place: Place, first: { [string]: any }, 
 end
 
 local turns: { Turn } = {} -- 먼저 놓은 획이 앞이다
+local message_ran_at_ms = -math.huge -- 마지막으로 문장을 실행한 때
 
 --- 맨 앞 획의 칸을 찾았으면 그 동작을 실행한다. 뒤 획은 저마다 새 콜백에서 실행해, 앞 동작이 바꾼 화면을 보고 앞 동작의 오류에 멈추지 않는다.
+--- 뒤 획의 칸을 언제 찾았든, 앞 문장을 실행하고 `AFTER_MESSAGE_MS`가 지나야 실행한다.
 local function run_first(cx: WindowCx)
 	local turn = turns[1]
 	local found = turn and turn.found
 	if not found then
 		return
 	end
-	table.remove(turns, 1)
-	if turns[1] and turns[1].found then
-		tern.timer(if turn.is_message then AFTER_MESSAGE_MS else 0, function(nextCx)
+	local function run_after(ms: number)
+		tern.timer(ms, function(nextCx)
 			run_first(assert(nextCx))
 		end)
+	end
+	local left_ms = message_ran_at_ms + AFTER_MESSAGE_MS - os.clock() * 1000
+	if left_ms > 0 then
+		return run_after(left_ms)
+	end
+	table.remove(turns, 1)
+	if turns[1] and turns[1].found then
+		run_after(0)
+	end
+	if turn.is_message then
+		message_ran_at_ms = os.clock() * 1000
 	end
 	turn.act(found.pane, cx, found.is_outside)
 end

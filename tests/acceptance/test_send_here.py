@@ -664,6 +664,17 @@ class StrokesInARow(HeldTern):
             self.assertEqual(before, self.delivered())
             self.move_on("dump-2-answer")
 
+    def test_message_found_right_after_another_message(self):
+        """앞 문장을 실행한 직후에야 뒤 문장의 칸을 찾아도, 같은 omp에 둘 다 그은 순서대로 간다."""
+        for delay in (0, 0.01, 0.02):
+            with self.subTest(delay=delay), self.expect(sent=[(self.left, SENTENCE), (self.left, OTHER)]):
+                self.draw_until("dump-2-answer")
+                first = self.held
+                self.draw_until("dump-2-answer", strokes="UR")
+                (first / "dump-2-answer").unlink()
+                time.sleep(delay)
+                self.move_on("dump-2-answer")
+
     def test_first_lookup_is_never_answered(self):
         """앞 획의 창 명령에 아무도 답하지 않으면, 제한 시간이 지난 뒤 순서대로 실행된다."""
         with socket.create_server(("127.0.0.1", 0)) as nobody:
