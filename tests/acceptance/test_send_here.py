@@ -1,6 +1,7 @@
 """완료 기준 1 (send-here): 문장은 긋기 시작한 칸의 omp에만 간다. 어느 칸인지 알 수 없거나 칸이 아니면 보내지 않고 이유를 알린다."""
 
 import shutil
+import socket
 import threading
 import time
 import unittest
@@ -15,7 +16,7 @@ LEFT, RIGHT = (300, 350), (900, 350)
 TAB_BAR = (900, 20)
 SENTENCE, OTHER = "커밋하고 푸시해줘", "테스트를 돌려줘"
 MESSAGES = {"DL": SENTENCE, "UR": OTHER}
-SAVED = {"gestures": {strokes: {"message": message} for strokes, message in MESSAGES.items()}}
+SAVED = {"gestures": {"UL": "close_pane"} | {strokes: {"message": message} for strokes, message in MESSAGES.items()}}
 
 OUTSIDE = "Start the stroke on the omp chat that should get it."
 UNKNOWN = "Couldn't tell which pane the stroke started on. Click the omp chat and draw again."
@@ -544,6 +545,109 @@ class SlowTern(HeldTern):
             self.move_on("state-3-ask", until="state-3-answer")
             swap("tr", "br")
             self.move_on("state-3-answer")
+
+
+class StrokesInARow(HeldTern):
+    """이어 그은 획의 동작은 그은 순서대로 실행된다. 앞 획의 칸 찾기를 붙잡아 뒤 획의 칸 찾기가 먼저 끝나게 한다."""
+
+    def tabs(self):
+        """탭마다 켜져 있는가."""
+        return [tab["active"] for tab in self.tern.state("tabs")]
+
+    def draw_behind(self, strokes, start=LEFT):
+        self.tern.draw(start, strokes)
+        time.sleep(1)  # 이 획의 칸 찾기가 끝난다
+
+    def expect_new_tab_then_previous(self):
+        wait_until(lambda: len(self.tabs()) == 2, "새 탭이 열리는 것")
+        time.sleep(0.5)
+        self.assertEqual([True, False], self.tabs())  # 순서가 바뀌면 새 탭이 켜져 있다
+
+    def test_two_commands(self):
+        self.draw_until("pick-1-answer", strokes="RU")
+        self.draw_behind("L")
+        self.assertEqual([True], self.tabs())
+        self.move_on("pick-1-answer")
+        self.expect_new_tab_then_previous()
+
+    def test_first_lookup_is_never_answered(self):
+        """앞 획의 창 명령에 아무도 답하지 않으면, 제한 시간이 지난 뒤 순서대로 실행된다."""
+        with socket.create_server(("127.0.0.1", 0)) as nobody:
+            nobody.settimeout(8)
+            folder = live.DATA / "hold"
+            folder.mkdir()
+            (folder / "pick-1-nobody").write_text(str(nobody.getsockname()[1]))
+            (folder / "round").write_text("nobody")
+            self.tern.draw(LEFT, "RU")
+            with nobody.accept()[0]:
+                self.tern.draw(LEFT, "L")
+                self.expect_new_tab_then_previous()
+
+    def test_message_then_command(self):
+        for name, pane in (("two panes", self.left), ("one pane", None)):  # 칸이 하나뿐인 탭의 명령은 칸을 찾지 않는다
+            pane = pane or self.open_omp("alone")
+            before = self.tabs()
+            with self.subTest(name), self.expect(sent=[(pane, SENTENCE)]):
+                self.draw_until("dump-2-ask")
+                self.draw_behind("RU")
+                self.assertEqual(before, self.tabs())
+                self.move_on("dump-2-ask")
+            self.assertEqual([False] * len(before) + [True], self.tabs())
+
+    def test_command_then_message(self):
+        with self.expect(sent=[(self.left, SENTENCE)]):
+            self.draw_until("pick-1-answer", start=RIGHT, strokes="UDU")
+            self.draw_behind("DL")
+            self.assertEqual([], self.chats[self.left].received())
+            self.move_on("pick-1-answer")
+        self.assertTrue(self.chats[self.right].is_at_top())
+        self.assertEqual(self.left, self.tern.focused())
+
+    def test_message_behind_a_command_that_leaves_the_tab(self):
+        self.open("new_tab")
+        other = self.open_omp("other")
+        self.tern.run("previous_tab")
+        wait_until(lambda: self.tern.focused() == self.right, "앞 탭으로 가는 것")
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("pick-1-answer", strokes="R")
+            self.draw_behind("DL")
+            self.move_on("pick-1-answer")
+        self.assertEqual(other, self.tern.focused())
+
+    def test_message_behind_a_command_that_closes_the_pane(self):
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("pick-1-answer", strokes="UL")
+            self.draw_behind("DL")
+            self.move_on("pick-1-answer")
+        self.assertEqual(self.right, self.tern.focused())
+
+    def test_message_behind_a_command_that_asks_first(self):
+        """닫기 전에 늘 묻게 해 두었으면, 답하기 전에는 칸이 그대로 있어 그 칸에 간다."""
+        self.tern.ctl("confirm-close always")
+        with self.expect(sent=[(self.left, SENTENCE)]):
+            self.draw_until("pick-1-answer", strokes="UL")
+            self.draw_behind("DL")
+            self.move_on("pick-1-answer")
+            wait_until(lambda: self.tern.elements(".mdl-layer.alert"), "닫을지 묻는 창이 뜨는 것")
+
+    def test_first_lookup_never_ends(self):
+        """앞 획의 칸 찾기가 끝나지 않으면 기다리던 동작까지 그만두고, 새로 그은 획은 그대로 된다."""
+        with self.expect(reason=UNKNOWN):
+            self.draw_until("pick-1-answer", strokes="RU")
+            self.tern.draw(LEFT, "DL")
+            self.tern.draw(LEFT, "RU")
+        self.assertEqual([True], self.tabs())
+        self.tern.draw(LEFT, "RU")
+        wait_until(lambda: self.tabs() == [False, True], "새로 그은 획이 새 탭을 여는 것")
+        self.move_on("pick-1-answer")  # 너무 늦게 온 답
+        time.sleep(1)
+        self.assertEqual([False, True], self.tabs())
+
+    def test_nothing_to_wait_for(self):
+        """앞에 기다리는 획이 없고 칸이 하나뿐이면, 창 명령이 답하기 전에 바로 실행한다."""
+        self.open("new_tab")
+        self.draw_until("pick-1-ask", strokes="RU")
+        wait_until(lambda: self.tabs() == [False, False, True], "붙잡힌 채로 새 탭이 열리는 것", seconds=2)
 
 
 class FloatsDrawnAtOnePlace(SendTest):
