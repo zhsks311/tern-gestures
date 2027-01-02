@@ -369,8 +369,7 @@ class Conversation:
         return main[1] + main[3] <= dock[1]
 
 
-def install_plugin():
-    target = HOME / "cfg/plugins/gestures"
+def install_plugin(target=HOME / "cfg/plugins/gestures"):
     shutil.copytree(REPO, target, ignore=shutil.ignore_patterns(".*", "tests", "*.gif", "gesture.exe", "gesture", "gesture.rs"))
     subprocess.run([CSC, "/nologo", "/codepage:65001", "/target:winexe", f"/out:{target / 'gesture.exe'}", REPO / "tests/acceptance/feed.cs"], check=True)
 
