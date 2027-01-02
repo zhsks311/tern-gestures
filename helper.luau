@@ -41,6 +41,9 @@ return function(run: (path: string) -> ())
 		launch()
 		return
 	end
+	local function fail(problem: string, cx: WindowCx?)
+		assert(cx):toast("error", t("download_failed"), t("download_retry", { error = problem }))
+	end
 	tern.fetch(`https://github.com/zhsks311/tern-gestures/releases/download/{RELEASE}/{build.name}`, function(result: FetchResult, cx: WindowCx?)
 		local problem = result.error
 		if not problem and result.status ~= 200 then
@@ -49,12 +52,22 @@ return function(run: (path: string) -> ())
 			problem = t("hash_mismatch")
 		end
 		if problem then
-			assert(cx):toast("error", t("download_failed"), t("download_retry", { error = problem }))
+			fail(problem, cx)
 			return
 		end
-		if not is_downloaded() then -- 다른 창이 먼저 받아 실행하고 있을 수 있다
-			tern.fs.write(path, result.body)
+		-- 다른 창이 먼저 받아 실행하고 있을 수 있다
+		local writing = if is_downloaded() then nil else tern.fs.write(path, result.body)
+		if not writing then -- Tern 1.0.7까지는 다 쓴 뒤에 nil을 돌려준다
+			launch()
+			return
 		end
-		launch()
+		-- 1.0.8부터는 쓰는 도중에 돌아온다. 윈도우는 쓰고 있는 파일을 실행하지 못한다
+		writing:next(function(_, write_problem: string?, writeCx: WindowCx?)
+			if write_problem then
+				fail(write_problem, writeCx)
+			else
+				launch()
+			end
+		end)
 	end)
 end
