@@ -11,6 +11,8 @@ local BUILDS: { [string]: { name: string, sha256: string } } = {
 	macos = { name = "gesture", sha256 = "7ef1562ac7252c2c71b89f68ac74e226a73eeb2f9f4dc7383be390d5bb1b4f8c" },
 }
 
+local WRITE_SECONDS = 5 -- 쓰는 중이라는 표시가 이보다 오래됐으면 쓰다가 Tern이 꺼진 것으로 본다
+
 return function(run: (path: string) -> ())
 	local build = BUILDS[tern.runtime.os]
 	if not build then
@@ -41,6 +43,37 @@ return function(run: (path: string) -> ())
 		launch()
 		return
 	end
+	local function fail(problem: string, cx: WindowCx?)
+		assert(cx):toast("error", t("download_failed"), t("download_retry", { error = problem }))
+	end
+	-- 창마다 따로 내려받지만 파일은 하나다. Tern 1.0.8부터 write는 다 쓰기 전에 돌아온다. 윈도우는 쓰는 중인 파일의 실행과
+	-- 실행 중인 파일의 쓰기를 막는다. 그래서 한 창만 쓰고 다 쓴 뒤에 실행한다. 다른 창은 그때까지 기다린다.
+	local function save(body: string)
+		if os.time() - (tern.kv.get("writing_at") or 0) < WRITE_SECONDS then
+			tern.timer(100, function()
+				save(body)
+			end)
+			return
+		end
+		if is_downloaded() then
+			launch()
+			return
+		end
+		local writing = tern.fs.write(path, body)
+		if not writing then -- Tern 1.0.7까지는 다 쓴 뒤에 nil을 돌려준다
+			launch()
+			return
+		end
+		tern.kv.set("writing_at", os.time())
+		writing:next(function(_, problem: string?, cx: WindowCx?)
+			tern.kv.set("writing_at", nil)
+			if problem then
+				fail(problem, cx)
+			else
+				launch()
+			end
+		end)
+	end
 	tern.fetch(`https://github.com/zhsks311/tern-gestures/releases/download/{RELEASE}/{build.name}`, function(result: FetchResult, cx: WindowCx?)
 		local problem = result.error
 		if not problem and result.status ~= 200 then
@@ -49,12 +82,9 @@ return function(run: (path: string) -> ())
 			problem = t("hash_mismatch")
 		end
 		if problem then
-			assert(cx):toast("error", t("download_failed"), t("download_retry", { error = problem }))
+			fail(problem, cx)
 			return
 		end
-		if not is_downloaded() then -- 다른 창이 먼저 받아 실행하고 있을 수 있다
-			tern.fs.write(path, result.body)
-		end
-		launch()
+		save(result.body)
 	end)
 end
